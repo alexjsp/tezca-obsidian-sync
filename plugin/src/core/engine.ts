@@ -10,6 +10,7 @@ import { DEFAULT_MAX_BLOB_BYTES, DiskMirror, LOCAL_ORIGIN, type MirrorNotice } f
 import { safeAvatar, safeColor, safeName } from "./presence";
 import { Mounts, mountPathProblem, safeFolderName, within, type Mount } from "./mounts";
 import { HostApi, ShareApi, createSpace, fetchHttp, listSpaces, normalizeHost, waitOnline, type HttpFn, type ShareRole } from "./setup";
+import type { TrustState } from "./key-trust";
 import { SpaceSync } from "./space";
 import type { LocalStore } from "./store";
 import { Emitter, log } from "./util";
@@ -630,9 +631,12 @@ export class SyncEngine {
 		await this.refreshInfos(l);
 		// The invite's keys are authenticated by its secret: trust exactly those (and the owners
 		// listed now, to accept their future key rotations).
-		if (!(await this.opts.store.get(`keytrust/${res.space_id}`))) {
+		const prev = await this.opts.store.get<TrustState>(`keytrust/${res.space_id}`);
+		if (!prev || prev.bootstrapping) {
 			const owners = (l.infos.get(res.space_id)?.members ?? []).filter((m) => m.role === SpaceRole.OWNER).map((m) => b64u(m.signPk));
-			await this.opts.store.put(`keytrust/${res.space_id}`, { epochs: keys.map((k) => k.epoch), owners, ceiling: Math.max(...keys.map((k) => k.epoch)) });
+			const epochs = [...new Set([...(prev?.epochs ?? []), ...keys.map((k) => k.epoch)])];
+			const rec: TrustState = { epochs, owners: [...new Set([...(prev?.owners ?? []), ...owners])], ceiling: Math.max(...keys.map((k) => k.epoch)) };
+			await this.opts.store.put(`keytrust/${res.space_id}`, rec);
 		}
 		if (this.mounts?.get(res.space_id)) return this.mounts.get(res.space_id)!.path; // already mounted
 		const info = l.infos.get(res.space_id);

@@ -10,7 +10,9 @@
 //     first opened the share, its creator, and owners promoted by a known owner, recorded in the
 //     index's `owners` map as {by, sig}), or received through an invite (authenticated by the
 //     invite's secret);
-//   - keys the device already used before commitments existed (trust on first use).
+//   - in a space with no commitments at all (from before they existed): the keys the device
+//     holds when it first opens the space, once its index has synced (trust on first use).
+// A device opening a space for the first time trusts nothing until its index has synced.
 // Untrusted keys are still used to read, never to write.
 import { b64u, blake2b256, fromB64u, sigInput, sign, u32, utf8, verify, type Identity } from "./crypto";
 
@@ -64,4 +66,8 @@ export interface TrustState {
 	epochs: number[];
 	/** Owners (sign pk, b64u) this device trusts to commit new keys (shared folders). */
 	owners: string[];
+	/** Uncommitted keys up to this epoch are trusted (spaces from before commitments only). */
+	ceiling?: number;
+	/** Still deciding: the index hasn't synced with the server since this device first opened the space. */
+	bootstrapping?: boolean;
 }

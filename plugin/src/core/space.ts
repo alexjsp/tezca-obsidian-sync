@@ -131,6 +131,12 @@ export class SpaceSync implements SpaceContext {
 	// ───────────── key trust (key-trust.ts) ─────────────
 
 	private trust: { epochs: Set<number>; owners: Set<string>; ceiling: number } | null = null;
+	/**
+	 * This device is opening the space for the first time: it trusts no key until its index has
+	 * synced with the server, so it can see which keys are committed (see finishBootstrap).
+	 */
+	private bootstrapping = false;
+	private stopped = false;
 
 	/** The user's own vault (or a guest's profile): only the user's own identity commits keys. */
 	private get personal(): boolean {
@@ -146,20 +152,39 @@ export class SpaceSync implements SpaceContext {
 	}
 
 	private async loadTrust(): Promise<void> {
-		const saved = await this.store.get<TrustState & { ceiling?: number }>(`keytrust/${this.spaceId}`);
+		const saved = await this.store.get<TrustState>(`keytrust/${this.spaceId}`);
 		if (saved) {
 			this.trust = { epochs: new Set(saved.epochs), owners: new Set(saved.owners), ceiling: saved.ceiling ?? Math.max(-1, ...saved.epochs) };
+			this.bootstrapping = !!saved.bootstrapping;
 			return;
 		}
-		// First time this device opens the space: trust what it has now (as it always did), and
-		// from here on only keys committed by the user (or a known owner).
-		this.trust = { epochs: new Set(), owners: new Set([...this.ownersInInfo(), ...(this.personal ? [this.myPk] : [])]), ceiling: this._info.epoch };
-		await this.saveTrust();
+		// First time this device opens the space: trust nothing until the index has synced (the
+		// keys the host hands over now are no more trustworthy than later ones). From then on,
+		// only keys committed by the user (or a known owner).
+		this.trust = { epochs: new Set(), owners: new Set([...this.ownersInInfo(), ...(this.personal ? [this.myPk] : [])]), ceiling: -1 };
+		this.bootstrapping = true;
 	}
 
 	private async saveTrust(): Promise<void> {
 		if (!this.trust) return;
-		await this.store.put(`keytrust/${this.spaceId}`, { epochs: [...this.trust.epochs], owners: [...this.trust.owners], ceiling: this.trust.ceiling });
+		const rec: TrustState = { epochs: [...this.trust.epochs], owners: [...this.trust.owners], ceiling: this.trust.ceiling };
+		if (this.bootstrapping) rec.bootstrapping = true;
+		await this.store.put(`keytrust/${this.spaceId}`, rec);
+	}
+
+	/**
+	 * The index has synced with the server for the first time on this device: decide which keys
+	 * to trust. A space with any key commitment needs one for every key. Only spaces from before
+	 * commitments (none at all) fall back to trusting the keys this device holds now.
+	 */
+	private finishBootstrap(): void {
+		const t = this.trust;
+		if (!t || !this.bootstrapping || this.stopped) return;
+		const commits = this.index.ydoc.getMap<string>("keys");
+		t.ceiling = commits.size ? -1 : Math.max(-1, ...this.keys.keys());
+		this.bootstrapping = false;
+		this.evaluateTrust();
+		void this.saveTrust();
 	}
 
 	/** Re-check which keys to trust (after new keys, or new commitments in the index). */
@@ -186,7 +211,7 @@ export class SpaceSync implements SpaceContext {
 			});
 		}
 		for (const [epoch, key] of this.keys) {
-			if (t.epochs.has(epoch)) continue;
+			if (t.epochs.has(epoch) || this.bootstrapping) continue;
 			let c: Commitment | null = null;
 			try {
 				c = JSON.parse(commits.get(String(epoch)) ?? "null") as Commitment | null;
@@ -333,6 +358,7 @@ export class SpaceSync implements SpaceContext {
 			this.index.ydoc.getMap("keys").unobserve(onCommit);
 			this.index.ydoc.getMap("owners").unobserve(onCommit);
 		});
+		if (this.bootstrapping) void this.index.whenSynced().then(() => this.finishBootstrap());
 		this.evaluateTrust();
 		this.commitTrustedKeys();
 		for (const d of pending ?? []) {
@@ -379,6 +405,7 @@ export class SpaceSync implements SpaceContext {
 	}
 
 	async stop(): Promise<void> {
+		this.stopped = true;
 		for (const off of this.offs) off();
 		this.offs = [];
 		await Promise.all([...this.slots.values()].map(async (s) => (await s.loading).close()));

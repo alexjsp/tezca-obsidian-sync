@@ -399,6 +399,7 @@ export class DocSync {
 	private sendAwareness(clients: number[]) {
 		if (!this.awareness || !this.subscribed) return;
 		const epoch = this.ctx.currentEpoch();
+		if (!this.ctx.hasKey(epoch)) return; // no trusted key yet
 		const plain = encodeAwarenessUpdate(this.awareness, clients);
 		const payload = seal(this.ctx.keyFor(epoch), plain, ad.awareness(this.ctx.spaceId, this.docId, epoch));
 		this.ctx.conn.send({ case: "awareness", value: { spaceId: this.ctx.spaceId, docId: this.docId, epoch, payload } });
