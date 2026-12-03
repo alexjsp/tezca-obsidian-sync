@@ -131,6 +131,9 @@ func (a *API) createShareInvite(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return err
 		}
+		if u.Role == store.HostGuest {
+			return herr(http.StatusForbidden, "guests can't create share invites")
+		}
 		var q struct {
 			Role       string     `json:"role"`
 			Keys       []shareKey `json:"keys"`
@@ -156,6 +159,9 @@ func (a *API) createShareInvite(w http.ResponseWriter, r *http.Request) {
 		tok, err := a.cfg.Store.CreateShareInvite(r.Context(), space, u.SignPk, role, keys, now.Unix(), exp)
 		if errors.Is(err, store.ErrBadKeys) {
 			return herr(http.StatusConflict, "keys must cover every epoch from 0 to the current one")
+		}
+		if errors.Is(err, store.ErrNotShare) {
+			return herr(http.StatusForbidden, "only shares can have invites")
 		}
 		if err != nil {
 			return shareErr(err)
@@ -432,6 +438,8 @@ func (a *API) rotate(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, store.ErrConflict):
 			return herr(http.StatusConflict, "epoch must be the current epoch + 1")
+		case errors.Is(err, store.ErrEpochLimit):
+			return herr(http.StatusConflict, "this space's key can't be rotated any more")
 		case errors.Is(err, store.ErrBadKeys):
 			return herr(http.StatusConflict, "keys must contain exactly one key for every current member")
 		case err != nil:

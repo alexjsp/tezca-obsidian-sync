@@ -335,7 +335,7 @@ Link: `<host url>/invite#do=share&host=<url>&token=<token>&k=<b64u secret>` (see
 
 | Method & path | Auth | Body → Response |
 |---|---|---|
-| `POST /api/spaces/{space_id}/invites` | HTTP sig, OWNER | `{role: "editor"\|"viewer", keys: [{epoch, wrapped}], ttl_seconds?}` (default 7 days, max 30) → `{token, expires_at}`. `keys` must cover every epoch `0..current`. |
+| `POST /api/spaces/{space_id}/invites` | HTTP sig, OWNER, not a guest | `{role: "editor"\|"viewer", keys: [{epoch, wrapped}], ttl_seconds?}` (default 7 days, max 30) → `{token, expires_at}`. `keys` must cover every epoch `0..current`. Only `SHARE` spaces take invites (403 otherwise), and guests can't create them (403). |
 | `GET /api/spaces/{space_id}/invites` | HTTP sig, OWNER | `{invites: [{token, role, created_at, expires_at, redeemed_by?, redeemed_at?}]}` |
 | `DELETE /api/spaces/{space_id}/invites/{token}` | HTTP sig, OWNER | → `{}`. Revokes an unredeemed invite (404 if unknown, 409 if already redeemed). |
 | `POST /api/share-invites/redeem` | HTTP sig (the redeemer) | `{token}` → `{space_id, role, keys: [{epoch, wrapped}], kind, epoch, meta, meta_epoch}`. The caller must be a host user (401 otherwise). Single-use: 409 if redeemed by another key, 410 if expired or revoked; re-redeeming with the same key returns the same answer. Adds the caller as a member with the invite's role (an existing member keeps the higher role). |
@@ -364,7 +364,7 @@ Details:
 |---|---|---|
 | `PUT /api/spaces/{space_id}/members/{sign_pk b64u}` | HTTP sig, OWNER | `{role: "owner"\|"editor"\|"viewer"}` → `{}`. 404 if not a member. Can't demote the last owner (409). |
 | `DELETE /api/spaces/{space_id}/members/{sign_pk b64u}` | HTTP sig, OWNER, or the member themselves (leave) | → `{}`. Removes the member and their wrapped keys, and ends their subscriptions to the space and its docs. The last owner can't leave (409). |
-| `POST /api/spaces/{space_id}/rotate` | HTTP sig, OWNER | `{epoch, keys: [{sign_pk, wrapped}]}` → `{epoch}`. `epoch` must be `current + 1` (409 otherwise) and `keys` must contain exactly one key for every current member. The server stores them and sets the space epoch. |
+| `POST /api/spaces/{space_id}/rotate` | HTTP sig, OWNER | `{epoch, keys: [{sign_pk, wrapped}]}` → `{epoch}`. `epoch` must be `current + 1` (409 otherwise) and `keys` must contain exactly one key for every current member. The server stores them and sets the space epoch. A space's key can be rotated up to epoch 1000; past that, rotate answers 409 `this space's key can't be rotated any more`. |
 
 Each of these, and a redeem, pushes `SpaceChanged{space_id}` to the connected sessions of every
 member (including one just removed). Writes under an older epoch then get `EPOCH_STALE`; clients
@@ -443,6 +443,8 @@ Guests:
 - can't create spaces, except **one** space of kind `PROFILE` (a second one is `CONFLICT`);
 - can do everything a member of a space can within the spaces they belong to (their role there
   still applies);
+- can't create share invites (403), even for a share they were made an owner of; an invite
+  a guest created before this rule answers 410;
 - can create pairings (to add their own devices);
 - have a storage quota of `TEZCA_GUEST_QUOTA_MB` (default 1024; 0 = unlimited). It counts the
   blobs they uploaded on this host plus the retained updates and snapshots they authored, in any
@@ -450,7 +452,8 @@ Guests:
   the history policy prunes stop counting, so usage goes down again over time. A blob upload over
   it gets 507 with `{"error":"guest storage quota exceeded"}`; a `PushUpdate` or `PutSnapshot`
   over it gets `Error{TOO_LARGE, "guest storage quota exceeded"}` and isn't stored. Blobs that
-  already exist (dedup) don't count again.
+  already exist (dedup) don't count again. Wrapped keys aren't counted; what a guest can store
+  there is bounded instead, by the rotation limit (epoch 1000) and by guests not making invites.
 
 `GET /api/info` adds `role` when the request carries a valid HTTP signature (`"admin"`, `"member"`,
 `"guest"`), so a client can tell how a host sees it.

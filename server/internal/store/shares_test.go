@@ -85,7 +85,8 @@ func TestMigrateFromV2(t *testing.T) {
 func TestShareInviteFollowsCreator(t *testing.T) {
 	ctx := context.Background()
 	s := open(t)
-	if err := s.CreateSpace(ctx, sp, 2, pk(1), []byte("k"), nil, 1); err != nil {
+	addUsers(t, s, HostMember, pk(1), pk(2), pk(5))
+	if err := s.CreateSpace(ctx, sp, KindShare, pk(1), []byte("k"), nil, 1); err != nil {
 		t.Fatal(err)
 	}
 	keys := []SpaceKey{{Epoch: 0, Wrapped: []byte("k")}}
@@ -153,5 +154,71 @@ func TestShareInviteFollowsCreator(t *testing.T) {
 	}
 	if _, _, err := s.Membership(ctx, sp, pk(6)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("stale invite added a member: %v", err)
+	}
+}
+
+func addUsers(t *testing.T, s *Store, role int, pks ...[]byte) {
+	t.Helper()
+	for _, p := range pks {
+		if _, err := s.w.Exec(`INSERT INTO users(sign_pk, box_pk, role, created_at) VALUES(?, ?, ?, 1)`, p, p, role); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Only SHARE spaces take invites, only invites from host members are redeemable, and a space's
+// key can be rotated up to MaxEpoch.
+func TestShareInviteLimits(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	addUsers(t, s, HostMember, pk(1))
+	addUsers(t, s, HostGuest, pk(2))
+	keys := []SpaceKey{{Epoch: 0, Wrapped: []byte("k")}}
+	const profile = "BBBBBBBBBBBBBBBBBBBBBB"
+	if err := s.CreateSpace(ctx, profile, KindProfile, pk(1), []byte("k"), nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateShareInvite(ctx, profile, pk(1), SpaceViewer, keys, 10, 100); !errors.Is(err, ErrNotShare) {
+		t.Fatalf("invite to a profile space: %v", err)
+	}
+
+	if err := s.CreateSpace(ctx, sp, KindShare, pk(1), []byte("k"), nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, sp, pk(2), SpaceOwner, []byte("w")); err != nil {
+		t.Fatal(err)
+	}
+	// Invites that the API no longer creates (from a guest, or to a non-share) are refused.
+	byGuest, err := s.CreateShareInvite(ctx, sp, pk(2), SpaceViewer, keys, 10, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.RedeemShareInvite(ctx, byGuest, pk(3), pk(13), 20); !errors.Is(err, ErrExpired) {
+		t.Fatalf("guest's invite: %v", err)
+	}
+	legacy, err := s.CreateShareInvite(ctx, sp, pk(1), SpaceViewer, keys, 10, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.w.Exec(`UPDATE spaces SET kind = ? WHERE space_id = ?`, KindProfile, sp); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.RedeemShareInvite(ctx, legacy, pk(3), pk(13), 20); !errors.Is(err, ErrExpired) {
+		t.Fatalf("invite to a non-share: %v", err)
+	}
+	if _, err := s.GetUser(ctx, pk(3)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("refused redeem created a guest: %v", err)
+	}
+
+	// Rotation stops at MaxEpoch.
+	if _, err := s.w.Exec(`UPDATE spaces SET epoch = ? WHERE space_id = ?`, MaxEpoch-1, profile); err != nil {
+		t.Fatal(err)
+	}
+	rot := []MemberKey{{SignPk: pk(1), Wrapped: []byte("k")}}
+	if err := s.RotateKey(ctx, profile, pk(1), MaxEpoch, rot); err != nil {
+		t.Fatalf("rotate to MaxEpoch: %v", err)
+	}
+	if err := s.RotateKey(ctx, profile, pk(1), MaxEpoch+1, rot); !errors.Is(err, ErrEpochLimit) {
+		t.Fatalf("rotate past MaxEpoch: %v", err)
 	}
 }

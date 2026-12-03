@@ -58,7 +58,7 @@ func TestHTTPReplay(t *testing.T) {
 	}
 	// A refused request (bad signature) doesn't use up the real one.
 	space := randSpaceID()
-	e.dial(admin, "a").createSpace(1, space)
+	e.dial(admin, "a").createShare(1, space)
 	body := []byte(`{"role":"viewer","keys":[{"epoch":0,"wrapped":"a2V5"}]}`)
 	path := "/api/spaces/" + space + "/invites"
 	good := signed("POST", path, body, ts)

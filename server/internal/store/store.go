@@ -32,6 +32,8 @@ var (
 	ErrQuota      = errors.New("quota exceeded")
 	ErrLastAdmin  = errors.New("last admin")
 	ErrGuest      = errors.New("guest")
+	ErrNotShare   = errors.New("not a share")
+	ErrEpochLimit = errors.New("epoch limit reached")
 )
 
 // Host roles (match pb.HostRole).

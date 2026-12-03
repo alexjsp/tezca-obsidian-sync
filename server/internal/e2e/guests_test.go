@@ -170,8 +170,9 @@ func TestGuestRedeem(t *testing.T) {
 	}
 	// The admin too.
 	space2 := randSpaceID()
-	gc.createKind(3, space2, pb.SpaceKind_SPACE_KIND_PROFILE)
-	if code, out := e.redeemShareAsGuest(owner, e.shareInvite(g, space2, "viewer", 0)); code != 200 {
+	m := e.join(owner, "member")
+	e.dial(m, "m").createShare(3, space2)
+	if code, out := e.redeemShareAsGuest(owner, e.shareInvite(m, space2, "viewer", 0)); code != 200 {
 		t.Fatalf("admin body redeem: %d %v", code, out)
 	}
 	if r := e.hostRole(owner); r != store.HostAdmin {
@@ -207,7 +208,8 @@ func TestGuestSpaces(t *testing.T) {
 	gc.expectError(21, pb.ErrorCode_ERROR_CODE_CONFLICT)
 
 	// Members may create one PROFILE space too.
-	oc.createKind(30, randSpaceID(), pb.SpaceKind_SPACE_KIND_PROFILE)
+	ownerProfile := randSpaceID()
+	oc.createKind(30, ownerProfile, pb.SpaceKind_SPACE_KIND_PROFILE)
 	oc.send(&pb.ClientFrame{Msg: &pb.ClientFrame_CreateSpace{CreateSpace: &pb.CreateSpace{
 		Rid: 31, SpaceId: randSpaceID(), Kind: pb.SpaceKind_SPACE_KIND_PROFILE, WrappedKey: []byte("w")}}})
 	oc.expectError(31, pb.ErrorCode_ERROR_CODE_CONFLICT)
@@ -241,9 +243,19 @@ func TestGuestSpaces(t *testing.T) {
 	vc.push(5, share, "doc", 0, []byte("nope"))
 	vc.expectError(5, pb.ErrorCode_ERROR_CODE_FORBIDDEN)
 
-	// Guests can share their own space onward: they own it.
-	if code, out := e.do("POST", "/api/spaces/"+profile+"/invites", map[string]any{"role": "viewer", "keys": linkKeys(0)}, g); code != 200 {
+	// Guests can't create share invites: not to their own profile space, nor to a share they
+	// were made an owner of. Nobody can invite to a profile space.
+	if code, out := e.do("POST", "/api/spaces/"+profile+"/invites", map[string]any{"role": "viewer", "keys": linkKeys(0)}, g); code != 403 {
 		t.Fatalf("guest invite to own space: %d %v", code, out)
+	}
+	if code, out := e.do("PUT", memberPath(share, g), map[string]any{"role": "owner"}, owner); code != 200 {
+		t.Fatalf("promote guest: %d %v", code, out)
+	}
+	if code, out := e.do("POST", "/api/spaces/"+share+"/invites", map[string]any{"role": "viewer", "keys": linkKeys(0)}, g); code != 403 {
+		t.Fatalf("guest owner invite to share: %d %v", code, out)
+	}
+	if code, out := e.do("POST", "/api/spaces/"+ownerProfile+"/invites", map[string]any{"role": "viewer", "keys": linkKeys(0)}, owner); code != 403 {
+		t.Fatalf("member invite to profile space: %d %v", code, out)
 	}
 
 	// Pairing: a guest can add devices.

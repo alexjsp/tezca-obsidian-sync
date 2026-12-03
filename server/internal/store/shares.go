@@ -81,6 +81,18 @@ func revokeInvitesBy(tx *sql.Tx, space string, by []byte) error {
 	return err
 }
 
+// MaxEpoch is the highest epoch a space's key can be rotated to.
+const MaxEpoch = 1000
+
+func spaceKind(tx *sql.Tx, space string) (int, error) {
+	var k int
+	err := tx.QueryRow(`SELECT kind FROM spaces WHERE space_id = ?`, space).Scan(&k)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	return k, err
+}
+
 func ownerCount(tx *sql.Tx, space string) (int, error) {
 	var n int
 	err := tx.QueryRow(`SELECT COUNT(*) FROM members WHERE space_id = ? AND role = ?`, space, SpaceOwner).Scan(&n)
@@ -88,12 +100,18 @@ func ownerCount(tx *sql.Tx, space string) (int, error) {
 }
 
 // CreateShareInvite stores an invite for space made by owner. keys must hold exactly one
-// key for every epoch 0..current (ErrBadKeys otherwise). Not an owner → ErrForbidden.
+// key for every epoch 0..current (ErrBadKeys otherwise). Not an owner → ErrForbidden; not a
+// SHARE space → ErrNotShare. (Whether the owner may invite at all is the caller's check.)
 func (s *Store) CreateShareInvite(ctx context.Context, space string, owner []byte, role int, keys []SpaceKey, now, expiresAt int64) (string, error) {
 	tok := RandomID(18)
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		if err := requireOwner(tx, space, owner); err != nil {
 			return err
+		}
+		if kind, err := spaceKind(tx, space); err != nil {
+			return err
+		} else if kind != KindShare {
+			return ErrNotShare
 		}
 		cur, err := spaceEpoch(tx, space)
 		if err != nil {
@@ -218,6 +236,20 @@ func (s *Store) RedeemShareInvite(ctx context.Context, token string, signPk, gue
 			if creatorRole, ok, err := memberRole(tx, space, inv.CreatedBy); err != nil {
 				return err
 			} else if !ok || creatorRole != SpaceOwner {
+				return ErrExpired
+			}
+			// Only shares take invites, and only from host members (invites made before
+			// those rules don't work either).
+			var kind, creatorHostRole int
+			err := tx.QueryRow(`SELECT s.kind, COALESCE(u.role, ?) FROM spaces s LEFT JOIN users u ON u.sign_pk = ?
+				WHERE s.space_id = ?`, HostGuest, inv.CreatedBy, space).Scan(&kind, &creatorHostRole)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if kind != KindShare || creatorHostRole == HostGuest {
 				return ErrExpired
 			}
 			switch {
@@ -369,7 +401,8 @@ func (s *Store) RemoveMember(ctx context.Context, space string, actor, target []
 }
 
 // RotateKey stores a new epoch's key for every member and makes it current (owner only).
-// epoch ≠ current+1 → ErrConflict; keys not exactly one per current member → ErrBadKeys.
+// epoch ≠ current+1 → ErrConflict; epoch > MaxEpoch → ErrEpochLimit; keys not exactly one per
+// current member → ErrBadKeys.
 // Unredeemed invites are revoked: their keys stop at the old epoch.
 func (s *Store) RotateKey(ctx context.Context, space string, owner []byte, epoch uint32, keys []MemberKey) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
@@ -382,6 +415,9 @@ func (s *Store) RotateKey(ctx context.Context, space string, owner []byte, epoch
 		}
 		if epoch != cur+1 {
 			return ErrConflict
+		}
+		if epoch > MaxEpoch {
+			return ErrEpochLimit
 		}
 		members, err := memberPks(tx, space)
 		if err != nil {
