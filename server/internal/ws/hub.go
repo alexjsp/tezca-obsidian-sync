@@ -2,8 +2,11 @@
 //
 // Ordering model:
 //   - Every connection has one bounded outbound queue drained by a single writer goroutine, so
-//     frames reach the socket in exactly the order they were enqueued. Enqueueing never blocks:
-//     a full queue closes the connection (the client resyncs with since_seq).
+//     frames reach the socket in exactly the order they were enqueued. The queue is bounded in
+//     frames (QueueSize) and in bytes (MaxQueueBytes). Enqueueing never blocks: a full queue
+//     closes the connection (the client resyncs with since_seq). Instead, the reader goroutine
+//     waits for the queue to drain below QueueLowWater before it handles the next request, and
+//     between backlog batches, so a client's own requests can't fill it.
 //   - Every doc has a mutex. All writes to a doc (persist → Ack → broadcast → DocHeads) and every
 //     Subscribe (snapshot → backlog → SyncDone → register) happen while holding it, so per doc
 //     every subscriber sees seqs strictly ascending with no gaps or duplicates.
@@ -38,6 +41,8 @@ const (
 	BatchMaxUpdates  = 256
 	BatchMaxBytes    = 1 << 20
 	DefaultQueueSize = 1024
+	// DefaultMaxQueueBytes caps the bytes waiting in one connection's outbound queue.
+	DefaultMaxQueueBytes = 64 << 20
 )
 
 // Limits on connections before (and while) they authenticate.
@@ -59,7 +64,11 @@ type Config struct {
 	AuthTimeout  time.Duration // default 10s
 	WriteTimeout time.Duration // default 30s
 	QueueSize    int           // default 1024 frames
-	Now          func() time.Time
+	// MaxQueueBytes caps the encoded bytes waiting in one connection's outbound queue (default
+	// 64 MiB); going over it closes the connection with StatusSlowConsumer. The reader stops
+	// handling requests while more than a quarter of it is queued.
+	MaxQueueBytes int64
+	Now           func() time.Time
 	// MaxConns and MaxConnsPerIP cap concurrent WebSocket connections, authenticated or not,
 	// in total and per client address (ClientIP). 0 = unlimited.
 	MaxConns      int
@@ -120,6 +129,9 @@ func NewHub(cfg Config) *Hub {
 	}
 	if cfg.QueueSize == 0 {
 		cfg.QueueSize = DefaultQueueSize
+	}
+	if cfg.MaxQueueBytes <= 0 {
+		cfg.MaxQueueBytes = DefaultMaxQueueBytes
 	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -402,4 +414,15 @@ func (h *Hub) Stats() (conns, docs, spaces int) {
 	spaces = len(h.spaces)
 	h.spacesMu.Unlock()
 	return
+}
+
+// QueuedBytes is the total of bytes waiting in every connection's outbound queue, for tests.
+func (h *Hub) QueuedBytes() int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var n int64
+	for c := range h.conns {
+		n += c.queued.Load()
+	}
+	return n
 }

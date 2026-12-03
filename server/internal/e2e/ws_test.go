@@ -400,7 +400,12 @@ func TestWSIdleTimeout(t *testing.T) {
 // TestWSSlowConsumer: a subscriber that stops reading is disconnected (never silently skipped),
 // and other subscribers keep receiving every update.
 func TestWSSlowConsumer(t *testing.T) {
-	e := newEnv(t, func(c *ws.Config) { c.QueueSize = 8 })
+	t.Run("frames", func(t *testing.T) { testSlowConsumer(t, func(c *ws.Config) { c.QueueSize = 8 }) })
+	t.Run("bytes", func(t *testing.T) { testSlowConsumer(t, func(c *ws.Config) { c.MaxQueueBytes = 2 << 20 }) })
+}
+
+func testSlowConsumer(t *testing.T, mod func(*ws.Config)) {
+	e := newEnv(t, mod)
 	admin := newIdent()
 	e.claim(admin)
 	space := randSpaceID()
@@ -462,6 +467,57 @@ func TestWSSlowConsumer(t *testing.T) {
 	}
 	if last >= n {
 		t.Fatalf("slow consumer received everything (%d); queue overflow not exercised", last)
+	}
+}
+
+// TestWSRequestBackpressure: a client that sends requests for large answers without reading
+// them is served at its own pace: the server stops reading its requests while answers are
+// queued, rather than queueing them all, and the client still gets every answer.
+func TestWSRequestBackpressure(t *testing.T) {
+	const maxQueue = 4 << 20
+	e := newEnv(t, func(c *ws.Config) { c.MaxQueueBytes = maxQueue })
+	admin := newIdent()
+	e.claim(admin)
+	space := randSpaceID()
+	a := e.dial(admin, "a")
+	a.createSpace(1, space)
+	a.push(1, space, "doc", 0, []byte("u"))
+	if ack := a.recv().GetAck(); ack == nil {
+		t.Fatal("expected Ack")
+	}
+	a.snapshot(2, space, "doc", 1, 0, make([]byte, 1<<20))
+	if ack := a.recv().GetSnapshotAck(); ack == nil {
+		t.Fatal("expected SnapshotAck")
+	}
+
+	slow := e.rawDial("slow")
+	ctx := context.Background()
+	_, data, _ := slow.c.Read(ctx)
+	ch := mustChallenge(t, data)
+	slow.id = admin
+	slow.send(&pb.ClientFrame{Msg: &pb.ClientFrame_Hello{Hello: &pb.Hello{SignPk: admin.pk, DeviceId: "slow", ProtocolVersion: 1}}})
+	slow.send(&pb.ClientFrame{Msg: &pb.ClientFrame_Auth{Auth: &pb.Auth{Sig: admin.sign(sigs.Auth(e.serverID, ch.Nonce, admin.pk, "slow"))}}})
+	const n = 64 // 64 MiB of answers
+	for i := 1; i <= n; i++ {
+		slow.send(&pb.ClientFrame{Msg: &pb.ClientFrame_GetVersion{GetVersion: &pb.GetVersion{Rid: uint32(i), SpaceId: space, DocId: "doc", BaseSeq: 1}}})
+	}
+	time.Sleep(300 * time.Millisecond)
+	// At most the low-water mark (a quarter of the cap) plus one answer is queued.
+	if q := e.hub.QueuedBytes(); q > maxQueue/4+(1<<20)+(64<<10) {
+		t.Fatalf("%d bytes queued", q)
+	}
+	slow.startReader()
+	got := 0
+	for got < n {
+		f := slow.recv()
+		if f.GetAuthOk() != nil {
+			continue
+		}
+		vd := f.GetVersionData()
+		if vd == nil || vd.Rid != uint32(got+1) {
+			t.Fatalf("answer %d: %v", got+1, f)
+		}
+		got++
 	}
 }
 

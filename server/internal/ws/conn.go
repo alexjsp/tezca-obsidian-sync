@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -31,6 +32,8 @@ type conn struct {
 	ws *websocket.Conn
 
 	out      chan outItem
+	queued   atomic.Int64  // encoded bytes in out, not yet written
+	drained  chan struct{} // signalled (non-blocking) by the writer after each write
 	dead     chan struct{}
 	killOnce sync.Once
 	closing  bool // set by reader goroutine after enqueueing a final error
@@ -49,6 +52,7 @@ func newConn(h *Hub, ws *websocket.Conn) *conn {
 		h:         h,
 		ws:        ws,
 		out:       make(chan outItem, h.cfg.QueueSize),
+		drained:   make(chan struct{}, 1),
 		dead:      make(chan struct{}),
 		docSubs:   map[docKey]struct{}{},
 		spaceSubs: map[string]struct{}{},
@@ -63,20 +67,48 @@ func (c *conn) kill(code websocket.StatusCode, reason string) {
 	})
 }
 
-// sendRaw enqueues an encoded ServerFrame. It never blocks: if the queue is full the
-// connection is closed so that no frame is ever silently dropped.
+// sendRaw enqueues an encoded ServerFrame. It never blocks: if the queue is full (in frames
+// or in bytes) the connection is closed so that no frame is ever silently dropped.
 func (c *conn) sendRaw(b []byte) {
 	select {
 	case <-c.dead:
 		return
 	default:
 	}
+	n := int64(len(b))
+	if c.queued.Add(n) > c.h.cfg.MaxQueueBytes {
+		c.queued.Add(-n)
+		c.slowConsumer()
+		return
+	}
 	select {
 	case c.out <- outItem{b: b}:
 	default:
-		c.h.log.Warn("closing slow consumer", "pk", b64(c.user.SignPk), "device", c.deviceID)
-		c.kill(StatusSlowConsumer, "outbound queue overflow")
+		c.queued.Add(-n)
+		c.slowConsumer()
 	}
+}
+
+func (c *conn) slowConsumer() {
+	c.h.log.Warn("closing slow consumer", "pk", b64(c.user.SignPk), "device", c.deviceID)
+	c.kill(StatusSlowConsumer, "outbound queue overflow")
+}
+
+// lowWater is the queued-bytes level the reader waits for before handling more work.
+func (c *conn) lowWater() int64 { return c.h.cfg.MaxQueueBytes / 4 }
+
+// waitRoom blocks until at most lowWater bytes are queued, so one client's requests can't
+// queue more than about one large answer beyond it. It reports false once the connection is
+// dead. Only the reader goroutine calls it.
+func (c *conn) waitRoom() bool {
+	for c.queued.Load() > c.lowWater() {
+		select {
+		case <-c.drained:
+		case <-c.dead:
+			return false
+		}
+	}
+	return true
 }
 
 func (c *conn) send(f *pb.ServerFrame) {
@@ -115,6 +147,11 @@ func (c *conn) writer() {
 			if err != nil {
 				c.kill(websocket.StatusInternalError, "write failed")
 				return
+			}
+			c.queued.Add(-int64(len(it.b)))
+			select {
+			case c.drained <- struct{}{}:
+			default:
 			}
 		}
 	}
@@ -162,6 +199,10 @@ func (c *conn) serve(reqCtx context.Context) {
 		return
 	}
 	for !c.closing {
+		// Backpressure: a client that doesn't read its answers stops being served.
+		if !c.waitRoom() {
+			return
+		}
 		f, err := c.read(ctx, c.h.cfg.IdleTimeout)
 		if errors.Is(err, errBadFrame) {
 			c.send(errFrame(0, pb.ErrorCode_ERROR_CODE_BAD_REQUEST, "malformed frame", "", ""))

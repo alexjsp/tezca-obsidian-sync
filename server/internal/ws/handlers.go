@@ -241,6 +241,9 @@ func (c *conn) sendBacklog(ctx context.Context, space, doc string, since uint64)
 	}
 	err = st.StreamUpdates(ctx, space, doc, from, BatchMaxUpdates, BatchMaxBytes, func(batch []store.Update) error {
 		c.send(updatesFrame(space, doc, batch))
+		// Never wait for the client here: the doc lock is held, and a client that stops reading
+		// would stall every write to this doc. The reader waited for room before this request,
+		// and a backlog too big for the byte cap (one nobody compacts) closes the connection.
 		select {
 		case <-c.dead:
 			return context.Canceled

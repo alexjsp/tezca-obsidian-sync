@@ -180,6 +180,12 @@ to authenticate. After `AuthOk` frames may be up to 17 MiB. The server caps conc
 connections in total (`TEZCA_MAX_CONNS`, default 1000; refused with HTTP 503) and per client
 address (`TEZCA_MAX_CONNS_PER_IP`, default 50; refused with HTTP 429) before upgrading.
 
+Each session's outbound queue holds at most 1024 frames and 64 MiB. A client must keep reading:
+while more than a quarter of that is waiting to be sent, the server doesn't read the client's
+next request, and a queue that overflows (for example with pushes to a client that has stopped
+reading) closes the connection with status 4008. The client reconnects and resyncs with
+`since_seq`.
+
 Request/response frames carry `rid` (requests) or `ref` (pushes). Errors echo it in `Error.rid`.
 
 ### Spaces
