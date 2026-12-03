@@ -361,6 +361,7 @@ export class DiskMirror {
 	}
 
 	private dropBaseline(id: string) {
+		this.boundSaves.delete(id);
 		if (!(id in this.state.baselines)) return;
 		delete this.state.baselines[id];
 		this.scheduleStateSave();
@@ -1013,7 +1014,12 @@ export class DiskMirror {
 				await this.setBaseline(e.id, rel, D);
 				return;
 			}
-			if (this.isBound(vp)) return; // the live editor is authoritative while open
+			if (this.isBound(vp)) {
+				// The live editor is authoritative while open. What it saved came from the CRDT (often
+				// a moment behind a collaborator's typing): remember it as known, not a local edit.
+				this.boundSaves.set(e.id, fingerprint(D));
+				return;
+			}
 			const base = this.state.baselines[e.id];
 			if (!base) {
 				// We never materialized this entry here: the file on disk is a different file.
@@ -1570,14 +1576,27 @@ export class DiskMirror {
 			// Move the old file only if it is still ours: unchanged since last sync, or exactly this
 			// entry's own local edit that is still being uploaded (leaving that behind would orphan it).
 			const oldHash = await this.diskHash(oldVp, e.kind);
-			const ours = oldHash !== null && (oldHash === base.hash || oldHash === this.unsyncedBlob.get(id));
+			let ours = oldHash !== null && (oldHash === base.hash || oldHash === this.unsyncedBlob.get(id));
+			// Or its text is already in the CRDT: saved by an open editor (whose text comes from the
+			// CRDT, but may trail a collaborator's typing so the last-synced state lags), or the same
+			// as the current text. Nothing in it would be lost, so it is no local edit to keep apart.
+			let inCrdt: string | null = null;
+			if (!ours && oldHash !== null && isDocKind(e.kind)) {
+				const t = await this.readText(oldVp);
+				if (t !== null && (fingerprint(t) === this.boundSaves.get(id) || this.isBound(oldVp) || (await this.sameAsCrdt(e, t)))) {
+					ours = true;
+					inCrdt = t;
+				}
+			}
 			// Another file at the new path isn't this entry's: make room (or wait) rather than adopt it.
 			if (ours && canonicalPath(base.path) !== canonicalPath(e.path) && !(await this.clearRenameTarget(e, vp, oldVp))) {
 				this.touch(id);
 				return false;
 			}
+			let movedOld = false;
 			if (ours && !(await this.vault.exists(vp))) {
 				await this.selfRename(oldVp, vp);
+				movedOld = true;
 			} else if (oldHash !== null) {
 				// A local edit not yet synced raced the rename. Keep it as a file of its own, under a
 				// name nobody can confuse with the old path (other devices still resolve that rename
@@ -1596,6 +1615,11 @@ export class DiskMirror {
 			base = { ...base, path: e.path };
 			this.state.baselines[id] = base;
 			this.scheduleStateSave();
+			if (movedOld && inCrdt !== null) {
+				// The moved file holds text the CRDT already has: it's the new common ancestor.
+				await this.setBaseline(id, e.path, inCrdt);
+				base = this.state.baselines[id];
+			}
 		}
 		// Another tracked file still sits at this path (e.g. a collision loser not yet moved away).
 		for (const [other, b] of Object.entries(this.state.baselines)) {
@@ -1610,6 +1634,20 @@ export class DiskMirror {
 			}
 		}
 		return base;
+	}
+
+	/** Entry id → hash of the last text an open editor saved for it (all of it from the CRDT). */
+	private boundSaves = new Map<string, string>();
+
+	/** Does `text` match the entry's current CRDT content? */
+	private async sameAsCrdt(e: Entry, text: string): Promise<boolean> {
+		const doc = await this.space.acquire(e.id);
+		try {
+			const model = contentModel(e.kind);
+			return model.same(text, model.read(doc));
+		} finally {
+			this.space.release(e.id);
+		}
 	}
 
 	/** Another entry whose file this device last put at canonical path `k`. */

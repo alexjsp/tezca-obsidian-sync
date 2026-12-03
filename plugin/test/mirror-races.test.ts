@@ -1,7 +1,9 @@
 // Renames, deletes and co-editing that interleave across devices.
 import { afterEach, describe, expect, it } from "vitest";
+import { textOf } from "../src/core/mirror";
+import { MemoryStore } from "../src/core/store";
 import { MemoryVault } from "../src/core/vault";
-import { converged, setupHost, snapshotVault, startClient, type Client } from "./helpers";
+import { converged, eventually, setupHost, snapshotVault, startClient, type Client } from "./helpers";
 
 let clients: Client[] = [];
 afterEach(async () => {
@@ -153,5 +155,46 @@ describe("a note renamed and then deleted elsewhere", () => {
 		});
 		await converged(env.a, b2);
 		expect(Object.values(snapshotVault(b2.vault))).toContain("hello\nedited on B\n");
+	});
+});
+
+describe("co-editing while a collaborator renames the note", () => {
+	it("an open editor's lagging save doesn't leave an '(edited on …)' copy behind", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const va = new MemoryVault();
+		va.files.set("n.md", "base\n");
+		const a = await startClient(host, id, spaceId, "A", va);
+		clients.push(a);
+		let bound = false;
+		const b = await startClient(host, id, spaceId, "B", new MemoryVault(), new MemoryStore(), (p) => bound && p === "n.md");
+		clients.push(b);
+		await converged(a, b);
+		bound = true;
+		const docId = b.engine.mirror!.docIdFor("n.md")!;
+		const bd = await b.engine.space!.acquireSynced(docId, 3000);
+		const ad = await a.engine.space!.acquireSynced(docId, 3000);
+		try {
+			// B's editor types (straight into the CRDT); A types too, which reaches B.
+			textOf(bd).insert(5, "X\n");
+			await eventually(() => textOf(ad).toString().includes("X"));
+			textOf(ad).insert(0, "Y");
+			await eventually(() => textOf(bd).toString().startsWith("Y"));
+			// Obsidian on B saves the editor text from just before A's keystroke arrived.
+			await b.vault.userWrite("n.md", "base\nX\n");
+			await b.engine.idle();
+			// A renames the note.
+			await a.vault.rename("n.md", "m.md");
+			await a.engine.idle();
+			await sleep(1500);
+			await a.engine.idle();
+			await b.engine.idle();
+			const files = (c: Client) => [...c.vault.files.keys()].filter((p) => !p.startsWith(".")).sort();
+			expect(files(a)).toEqual(["m.md"]);
+			expect(files(b)).toEqual(["m.md"]);
+			expect(textOf(bd).toString()).toBe("Ybase\nX\n");
+		} finally {
+			b.engine.space!.release(docId);
+			a.engine.space!.release(docId);
+		}
 	});
 });
