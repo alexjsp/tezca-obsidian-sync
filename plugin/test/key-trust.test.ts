@@ -1,8 +1,10 @@
 // Key trust (key-trust.ts) in SpaceSync, against the mock host: which keys a device will encrypt with.
 import { afterEach, describe, expect, it } from "vitest";
 import { HostConnection } from "../src/core/connection";
-import { newSpaceKey, wrapKey, type Identity } from "../src/core/crypto";
-import { listSpaces, waitOnline } from "../src/core/setup";
+import * as Y from "yjs";
+import { SpaceKind, SpaceRole } from "../src/proto/tezca/v1/sync_pb";
+import { ad, b64u, identityFromSeed, newSpaceKey, randomBytes, seal, sigMsg, sign, unwrapKey, wrapKey, type Identity } from "../src/core/crypto";
+import { createSpace, listSpaces, waitOnline } from "../src/core/setup";
 import { SpaceSync } from "../src/core/space";
 import { MemoryStore } from "../src/core/store";
 import { eventually, setupHost } from "./helpers";
@@ -131,5 +133,84 @@ describe("key epochs never go backwards", () => {
 		expect(space.epochAllowed("index", 0, head + 2n)).toBe("reject");
 		expect(space.epochAllowed("index", 1, head + 5n)).toBe("ok");
 		expect(space.epochAllowed("some-new-doc", 0, 1n)).toBe("reject");
+	});
+});
+
+describe("writes by former writers", () => {
+	/** Alex's shared folder with Bob as an editor; Bob writes a note and saves a version of another. */
+	async function bobWritesThenLeaves() {
+		const { host, id: alex } = await setupHost();
+		const conn = new HostConnection({ host: "http://mock", identity: alex, deviceId: "setup", clientVersion: "test", WebSocketImpl: host.WebSocket });
+		conn.start();
+		await waitOnline(conn);
+		const shareId = (await createSpace(conn, alex, "Team", SpaceKind.SHARE)).spaceId;
+		conn.stop();
+		const bob = identityFromSeed(randomBytes(32));
+		host.addUser(bob.signPk, bob.boxPk);
+		const s = host.spaces.get(shareId)!;
+		const key0 = unwrapKey(s.members.get(b64u(alex.signPk))!.wrapped.get(0)!, alex);
+		s.members.set(b64u(bob.signPk), { signPk: bob.signPk, boxPk: bob.boxPk, role: SpaceRole.EDITOR, wrapped: new Map([[0, wrapKey(key0, bob.boxPk)]]) });
+
+		const a = await openSpace(host, alex, shareId);
+		await eventually(() => a.canEncrypt(0) && a.index.ydoc.getMap("writers").has(b64u(bob.signPk)) && !a.index.hasPending, 3000, "Alex vouched for Bob");
+		const b = await openSpace(host, bob, shareId);
+		await eventually(() => b.canEncrypt(0), 3000, "Bob trusts the key");
+		const note = await b.acquireSynced("note");
+		note.ydoc.getMap("m").set("bob", 1);
+		const snap = await b.acquireSynced("snap");
+		snap.ydoc.getMap("m").set("bob", 1);
+		await eventually(() => !note.hasPending && !snap.hasPending, 3000, "Bob's writes sent");
+		(snap as unknown as { putSnapshot(): void }).putSnapshot();
+		await eventually(() => !!s.docs.get("snap")?.snapshot, 3000, "Bob's saved version stored");
+		snap.ydoc.getMap("m").set("bob2", 1);
+		await eventually(() => !snap.hasPending, 3000, "and one more change");
+
+		// Bob is removed.
+		s.members.delete(b64u(bob.signPk));
+		await a.refreshInfo();
+		return { host, alex, shareId, s, key0, a };
+	}
+
+	const entries = (d: { ydoc: Y.Doc }) => [...d.ydoc.getMap("m").keys()].sort();
+
+	it("still load on a device that knew them as a writer", async () => {
+		const { a } = await bobWritesThenLeaves();
+		expect(entries(await a.acquireSynced("note"))).toEqual(["bob"]);
+		const snap = await a.acquireSynced("snap");
+		expect(entries(snap)).toEqual(["bob", "bob2"]);
+		expect(snap.isSynced).toBe(true);
+	});
+
+	it("still load on a device that opens the folder after they left, but forged writes don't", async () => {
+		const { host, alex, shareId, s, key0 } = await bobWritesThenLeaves();
+		// Someone who was never a member, with the key.
+		const mallory = identityFromSeed(randomBytes(32));
+		const forged = new Y.Doc();
+		forged.getMap("m").set("mallory", 1);
+		const doc = host.doc(s, "note");
+		const payload = seal(key0, Y.encodeStateAsUpdate(forged), ad.update(shareId, "note", 0));
+		doc.latest += 1n;
+		doc.updates.push({ seq: doc.latest, epoch: 0, author: mallory.signPk, payload, sig: sign(mallory, sigMsg.update(shareId, "note", 0, payload)) } as never);
+		const fdoc = host.doc(s, "forged");
+		const fpayload = seal(key0, Y.encodeStateAsUpdate(forged), ad.snapshot(shareId, "forged", 0));
+		fdoc.latest = 1n;
+		fdoc.snapshot = { baseSeq: 1n, epoch: 0, author: mallory.signPk, payload: fpayload, sig: sign(mallory, sigMsg.snapshot(shareId, "forged", 1n, 0, fpayload)) };
+
+		const a2 = await openSpace(host, alex, shareId);
+		await eventually(() => a2.canEncrypt(0), 3000, "trusted");
+		expect(entries(await a2.acquireSynced("note"))).toEqual(["bob"]);
+		expect(entries(await a2.acquireSynced("snap"))).toEqual(["bob", "bob2"]);
+		// A refused saved version doesn't send the device round in circles.
+		let subscribes = 0;
+		const send = a2.conn.send.bind(a2.conn);
+		a2.conn.send = ((m: Parameters<typeof send>[0]) => {
+			if (m?.case === "subscribe" && m.value?.docId === "forged") subscribes++;
+			return send(m);
+		}) as typeof send;
+		const f = await a2.acquireSynced("forged", 2000);
+		await new Promise((r) => setTimeout(r, 200));
+		expect(entries(f)).toEqual([]);
+		expect(f.isSynced).toBe(true);
+		expect(subscribes).toBe(1);
 	});
 });

@@ -2,7 +2,18 @@
 import { SpaceKind, SpaceRole, ErrorCode, type SpaceInfo, type DocHead } from "../proto/tezca/v1/sync_pb";
 import type { HostConnection } from "./connection";
 import { b64u, bytesEqual, unwrapKey, type Identity, open as aeadOpen, seal, ad, fromUtf8, utf8 } from "./crypto";
-import { commitmentValid, makeCommitment, makeOwnerRecord, ownerRecordValid, type Commitment, type EpochCut, type TrustState } from "./key-trust";
+import {
+	commitmentValid,
+	makeCommitment,
+	makeOwnerRecord,
+	makeWriterRecord,
+	ownerRecordValid,
+	writerRecordValid,
+	type Commitment,
+	type EpochCut,
+	type TrustState,
+	type WriterRecord,
+} from "./key-trust";
 import { DocSync } from "./doc-sync";
 import type { LocalStore } from "./store";
 import { Emitter, log } from "./util";
@@ -22,7 +33,8 @@ export interface SpaceContext {
 	/** May a doc integrate a write under `epoch` at `seq` (SpaceSync.epochAllowed)? */
 	epochAllowed(docId: string, epoch: number, seq: bigint): "ok" | "reject" | "wait";
 	canWrite(): boolean;
-	isWriter(pk: Uint8Array): boolean;
+	/** Could `pk` write under `epoch` (now, or back when they were a writer)? */
+	isWriter(pk: Uint8Array, epoch: number): boolean;
 	allocRef(doc: DocSync): number;
 	noteSaved(docId: string, seq: bigint): void;
 	/** A doc gained (true) or flushed all (false) unacknowledged local updates. */
@@ -128,7 +140,9 @@ export class SpaceSync implements SpaceContext {
 			}
 		}
 		this.evaluateTrust();
-		if (keysChanged) this.notifyKeysChanged();
+		const writersGrew = this.noteWriters();
+		this.recordWriters();
+		if (keysChanged || writersGrew) this.notifyKeysChanged();
 	}
 
 	private notifyKeysChanged(): void {
@@ -147,7 +161,11 @@ export class SpaceSync implements SpaceContext {
 		cuts: EpochCut[];
 		/** A newer epoch became trusted; record a cut at the next full DocHeads (see recordCut). */
 		pendingCut: number | null;
+		/** Everyone seen here as a writer → the newest epoch they were one at (see isWriter). */
+		writers: Map<string, number>;
 	} | null = null;
+	/** Writers vouched for by a trusted owner in the index's `writers` map → epoch. */
+	private indexWriters = new Map<string, number>();
 	/** Full DocHeads lists asked for and not yet received on this connection. */
 	private headsOutstanding = 0;
 	private spaceSubscribed = false;
@@ -181,8 +199,10 @@ export class SpaceSync implements SpaceContext {
 				highest: Math.max(saved.highest ?? -1, ...saved.epochs),
 				cuts: saved.cuts ?? [],
 				pendingCut: saved.pendingCut ?? null,
+				writers: new Map(Object.entries(saved.writers ?? {})),
 			};
 			this.bootstrapping = !!saved.bootstrapping;
+			if (this.noteWriters()) await this.saveTrust();
 			return;
 		}
 		// First time this device opens the space: trust nothing until the index has synced (the
@@ -195,17 +215,82 @@ export class SpaceSync implements SpaceContext {
 			highest: -1,
 			cuts: [],
 			pendingCut: null,
+			writers: new Map(),
 		};
 		this.bootstrapping = true;
+		this.noteWriters();
 	}
 
 	private async saveTrust(): Promise<void> {
 		const t = this.trust;
 		if (!t) return;
-		const rec: TrustState = { epochs: [...t.epochs], owners: [...t.owners], ceiling: t.ceiling, highest: t.highest, cuts: t.cuts };
+		const rec: TrustState = {
+			epochs: [...t.epochs],
+			owners: [...t.owners],
+			ceiling: t.ceiling,
+			highest: t.highest,
+			cuts: t.cuts,
+			writers: Object.fromEntries(t.writers),
+		};
 		if (t.pendingCut !== null) rec.pendingCut = t.pendingCut;
 		if (this.bootstrapping) rec.bootstrapping = true;
 		await this.store.put(`keytrust/${this.spaceId}`, rec);
+	}
+
+	/** Remember the current writers (and the epoch they're writers at). True if anything changed. */
+	private noteWriters(): boolean {
+		const t = this.trust;
+		if (!t) return false;
+		let grew = false;
+		for (const m of this._info.members) {
+			if (m.role !== SpaceRole.OWNER && m.role !== SpaceRole.EDITOR) continue;
+			const pk = b64u(m.signPk);
+			if ((t.writers.get(pk) ?? -1) >= this._info.epoch) continue;
+			t.writers.set(pk, this._info.epoch);
+			grew = true;
+		}
+		if (grew && this.index) void this.saveTrust();
+		return grew;
+	}
+
+	/** Re-read the writers trusted owners vouched for in the index. True if anything changed. */
+	private readIndexWriters(): boolean {
+		const t = this.trust;
+		if (!t || !this.index || this.personal) return false;
+		const next = new Map<string, number>();
+		this.index.ydoc.getMap<string>("writers").forEach((v, pk) => {
+			try {
+				const r = JSON.parse(v) as WriterRecord;
+				if (t.owners.has(r.by) && writerRecordValid(this.spaceId, pk, r)) next.set(pk, r.epoch);
+			} catch {
+				/* ignore malformed */
+			}
+		});
+		const same = next.size === this.indexWriters.size && [...next].every(([k, e]) => this.indexWriters.get(k) === e);
+		this.indexWriters = next;
+		return !same;
+	}
+
+	/**
+	 * Owners vouch, in the index, for each current writer at the current epoch, so devices that
+	 * open the share later still accept their writes after they're removed or demoted.
+	 */
+	private recordWriters(): void {
+		const t = this.trust;
+		if (!t || !this.index || this.personal || this._info.role !== SpaceRole.OWNER || !t.owners.has(this.myPk)) return;
+		const epoch = this.currentEpoch();
+		if (epoch < 0) return;
+		const map = this.index.ydoc.getMap<string>("writers");
+		const due: string[] = [];
+		for (const m of this._info.members) {
+			if (m.role !== SpaceRole.OWNER && m.role !== SpaceRole.EDITOR) continue;
+			const pk = b64u(m.signPk);
+			if ((this.indexWriters.get(pk) ?? -1) < epoch) due.push(pk);
+		}
+		if (!due.length) return;
+		this.index.ydoc.transact(() => {
+			for (const pk of due) map.set(pk, JSON.stringify(makeWriterRecord(this.identity, this.spaceId, pk, epoch)));
+		}, "tezca-local");
 	}
 
 	/** `added` epochs just became trusted. */
@@ -314,6 +399,8 @@ export class SpaceSync implements SpaceContext {
 				changed = true;
 			}
 		}
+		// (After the owners: who vouched for a writer matters.)
+		if (this.readIndexWriters()) this.notifyKeysChanged(); // a refused write may be acceptable now
 		if (!changed) return;
 		this.noteTrusted(added);
 		void this.saveTrust();
@@ -330,6 +417,7 @@ export class SpaceSync implements SpaceContext {
 
 	/** Write commitments for trusted keys that don't have one yet (if we may commit keys here). */
 	private commitTrustedKeys(): void {
+		this.recordWriters(); // (a new key: writers carry over to it)
 		const t = this.trust;
 		if (!t || !this.index || !this.canWrite()) return;
 		if (!this.personal && !t.owners.has(this.myPk)) return;
@@ -391,11 +479,16 @@ export class SpaceSync implements SpaceContext {
 	canWrite(): boolean {
 		return this._info.role === SpaceRole.OWNER || this._info.role === SpaceRole.EDITOR;
 	}
-	isWriter(pk: Uint8Array): boolean {
+	/**
+	 * Could `pk` write under `epoch`? Current writers, and former ones (removed or demoted since)
+	 * for epochs they were writers at, so what they wrote back then still loads.
+	 */
+	isWriter(pk: Uint8Array, epoch: number): boolean {
 		if (!this._info.members.length) return bytesEqual(pk, this.identity.signPk);
-		return this._info.members.some(
-			(m) => bytesEqual(m.signPk, pk) && (m.role === SpaceRole.OWNER || m.role === SpaceRole.EDITOR),
-		);
+		if (this._info.members.some((m) => bytesEqual(m.signPk, pk) && (m.role === SpaceRole.OWNER || m.role === SpaceRole.EDITOR))) return true;
+		const k = b64u(pk);
+		const until = Math.max(this.trust?.writers.get(k) ?? -1, this.indexWriters.get(k) ?? -1);
+		return epoch <= until;
 	}
 	allocRef(doc: DocSync): number {
 		// One counter per connection (shared with request ids), so errors, which carry only the
@@ -444,11 +537,10 @@ export class SpaceSync implements SpaceContext {
 		await this.loadTrust();
 		this.index = await this.acquire(INDEX_DOC);
 		const onCommit = () => this.evaluateTrust();
-		this.index.ydoc.getMap("keys").observe(onCommit);
-		this.index.ydoc.getMap("owners").observe(onCommit);
+		const watched = ["keys", "owners", "writers"].map((m) => this.index.ydoc.getMap(m));
+		for (const m of watched) m.observe(onCommit);
 		this.offs.push(() => {
-			this.index.ydoc.getMap("keys").unobserve(onCommit);
-			this.index.ydoc.getMap("owners").unobserve(onCommit);
+			for (const m of watched) m.unobserve(onCommit);
 		});
 		if (this.bootstrapping) void this.index.whenSynced().then(() => this.finishBootstrap());
 		this.evaluateTrust();

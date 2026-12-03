@@ -432,6 +432,16 @@ usual. Within a doc, once an update under epoch N has been integrated, updates a
 older epochs are refused too. A refused snapshot leaves the doc where it is, without resyncing,
 until the server offers it again (on reconnect or when the space's keys change).
 
+### Former writers (client-defined)
+
+Updates and snapshots are accepted from current writers (owners and editors), and from former ones
+for epochs they were writers at, so what someone wrote stays readable after they're removed or
+demoted. A device remembers everyone it has seen as a writer, with the newest epoch they were one
+at. A share's index doc also has a `Y.Map` named `writers`: `sign_pk b64u → JSON {epoch, by, sig}`,
+where `sig` is `by`'s signature over `sigInput("writer", space_id, sign_pk, u32(epoch))`. Owners'
+devices write one for each current writer at the current epoch; other devices accept records signed
+by an owner they trust, so a device that opens the share later still knows earlier writers.
+
 ### Recommended plugins (client-defined)
 
 A share's index doc has a `Y.Map` named `plugins`: `community plugin id → JSON string {name,

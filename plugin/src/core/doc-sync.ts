@@ -169,7 +169,7 @@ export class DocSync {
 			log.warn(`refusing snapshot @${s.baseSeq} of ${this.key}: ${why}; this doc stays as it is until it's offered again`);
 			this.rejectedSnapshot = true;
 		};
-		if (!this.ctx.isWriter(s.author)) return refuse("not from a writer");
+		if (!this.ctx.isWriter(s.author, s.epoch)) return refuse("not from a writer");
 		if (!verify(s.author, sigMsg.snapshot(s.spaceId, s.docId, s.baseSeq, s.epoch, s.payload), s.sig)) return refuse("bad signature");
 		if (s.epoch < this.maxEpoch) return refuse(`it uses an older key (epoch ${s.epoch} < ${this.maxEpoch})`);
 		const allowed = this.ctx.epochAllowed(this.docId, s.epoch, s.baseSeq);
@@ -211,7 +211,7 @@ export class DocSync {
 				this.setSeq(u.seq);
 				this.sinceSnapshot.count++;
 				this.sinceSnapshot.bytes += u.payload.length;
-				if (!this.ctx.isWriter(u.author)) {
+				if (!this.ctx.isWriter(u.author, u.epoch)) {
 					log.warn(`update ${u.seq} on ${this.key} from non-writer ${b64u(u.author)}, skipping`);
 					continue;
 				}

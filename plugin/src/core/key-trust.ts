@@ -14,6 +14,11 @@
 //     holds when it first opens the space, once its index has synced (trust on first use).
 // A device opening a space for the first time trusts nothing until its index has synced.
 // Untrusted keys are still used to read, never to write.
+//
+// Past writes by people who have since been removed or demoted still load: a device remembers
+// everyone it has seen as a writer, and owners record writers in the index's `writers` map
+// (sign pk b64u → {epoch, by, sig}: `by`, an owner, vouches that they could write up to `epoch`),
+// so devices that join later know them too.
 import { b64u, blake2b256, fromB64u, sigInput, sign, u32, utf8, verify, type Identity } from "./crypto";
 
 export interface Commitment {
@@ -32,6 +37,29 @@ function commitMsg(spaceId: string, epoch: number, fp: string): Uint8Array {
 
 function ownerMsg(spaceId: string, owner: string): Uint8Array {
 	return sigInput("owner", spaceId, owner);
+}
+
+function writerMsg(spaceId: string, writer: string, epoch: number): Uint8Array {
+	return sigInput("writer", spaceId, writer, u32(epoch));
+}
+
+/** An owner's word that `writer` (b64u sign pk) could write in the space up to `epoch`. */
+export interface WriterRecord {
+	epoch: number;
+	by: string;
+	sig: string;
+}
+
+export function makeWriterRecord(id: Identity, spaceId: string, writer: string, epoch: number): WriterRecord {
+	return { epoch, by: b64u(id.signPk), sig: b64u(sign(id, writerMsg(spaceId, writer, epoch))) };
+}
+
+export function writerRecordValid(spaceId: string, writer: string, r: WriterRecord): boolean {
+	try {
+		return Number.isInteger(r.epoch) && r.epoch >= 0 && verify(fromB64u(r.by), writerMsg(spaceId, writer, r.epoch), fromB64u(r.sig));
+	} catch {
+		return false;
+	}
 }
 
 export function makeCommitment(id: Identity, spaceId: string, epoch: number, key: Uint8Array): Commitment {
@@ -76,6 +104,11 @@ export interface TrustState {
 	cuts?: EpochCut[];
 	/** A newer epoch became trusted and its cut isn't recorded yet. */
 	pendingCut?: number;
+	/**
+	 * Everyone this device has seen as a writer (owner or editor), with the newest epoch they
+	 * were one at: their past writes still load after they're removed or demoted.
+	 */
+	writers?: Record<string, number>;
 }
 
 /**
