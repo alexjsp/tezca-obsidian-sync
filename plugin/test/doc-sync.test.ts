@@ -43,6 +43,7 @@ function fakeSpace(me: Identity): Fake {
 		keyTrusted: (e: number) => trusted.has(e),
 		currentEpoch: () => Math.max(-1, ...trusted),
 		epochAllowed: (_d: string, e: number, s: bigint) => f.allowed(e, s),
+		epochBehind: () => false,
 		canWrite: () => true,
 		isWriter: (pk: Uint8Array) => writers.some((w) => bytesEqual(w.signPk, pk)),
 		allocRef: () => ++ref,

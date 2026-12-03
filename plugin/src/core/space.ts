@@ -4,6 +4,7 @@ import type { HostConnection } from "./connection";
 import { b64u, bytesEqual, unwrapKey, type Identity, open as aeadOpen, seal, ad, fromUtf8, utf8 } from "./crypto";
 import {
 	commitmentValid,
+	keyFingerprint,
 	makeCommitment,
 	makeOwnerRecord,
 	makeWriterRecord,
@@ -32,6 +33,8 @@ export interface SpaceContext {
 	currentEpoch(): number;
 	/** May a doc integrate a write under `epoch` at `seq` (SpaceSync.epochAllowed)? */
 	epochAllowed(docId: string, epoch: number, seq: bigint): "ok" | "reject" | "wait";
+	/** Has the space moved to an epoch whose key we don't trust yet (hold writes)? */
+	epochBehind(): boolean;
 	canWrite(): boolean;
 	/** Could `pk` write under `epoch` (now, or back when they were a writer)? */
 	isWriter(pk: Uint8Array, epoch: number): boolean;
@@ -189,7 +192,22 @@ export class SpaceSync implements SpaceContext {
 		return this._info.members.filter((m) => m.role === SpaceRole.OWNER).map((m) => b64u(m.signPk));
 	}
 
+	/** Fingerprints of keys this device made (epoch → fp), recorded before it rotated to them. */
+	private ownKeys = new Map<number, string>();
+
+	/**
+	 * This device is about to rotate the space to `key` at `epoch`: remember that, so the key is
+	 * trusted (and committed) even if the rotation is interrupted before its commitment is written.
+	 */
+	static async rememberOwnKey(store: LocalStore, spaceId: string, epoch: number, key: Uint8Array): Promise<void> {
+		const k = `ownkeys/${spaceId}`;
+		const prev = (await store.get<Record<string, string>>(k)) ?? {};
+		await store.put(k, { ...prev, [epoch]: keyFingerprint(key) });
+	}
+
 	private async loadTrust(): Promise<void> {
+		const own = await this.store.get<Record<string, string>>(`ownkeys/${this.spaceId}`);
+		this.ownKeys = new Map(Object.entries(own ?? {}).map(([e, fp]) => [Number(e), fp]));
 		const saved = await this.store.get<TrustState>(`keytrust/${this.spaceId}`);
 		if (saved) {
 			this.trust = {
@@ -380,7 +398,10 @@ export class SpaceSync implements SpaceContext {
 			});
 		}
 		for (const [epoch, key] of this.keys) {
-			if (t.epochs.has(epoch) || this.bootstrapping) continue;
+			if (t.epochs.has(epoch)) continue;
+			// A key this device made itself (a rotation whose commitment may not have been written).
+			const mine = this.ownKeys.get(epoch) === keyFingerprint(key);
+			if (this.bootstrapping && !mine) continue;
 			let c: Commitment | null = null;
 			try {
 				c = JSON.parse(commits.get(String(epoch)) ?? "null") as Commitment | null;
@@ -388,7 +409,8 @@ export class SpaceSync implements SpaceContext {
 				c = null;
 			}
 			let ok = false;
-			if (c) {
+			if (mine) ok = true;
+			else if (c) {
 				const signer = this.personal ? c.by === this.myPk : t.owners.has(c.by);
 				ok = signer && commitmentValid(c, this.spaceId, epoch, key);
 				if (!ok) log.warn(`not trusting key epoch ${epoch} of space ${this.spaceId}: its commitment doesn't check out`);
@@ -475,6 +497,13 @@ export class SpaceSync implements SpaceContext {
 	currentEpoch(): number {
 		const top = this.trust?.highest ?? -1;
 		return this.canEncrypt(top) ? top : -1;
+	}
+	/**
+	 * The space has moved on to an epoch whose key this device doesn't trust yet: the host would
+	 * refuse writes under ours, so hold them until that key is trusted (evaluateTrust retries).
+	 */
+	epochBehind(): boolean {
+		return this._info.epoch > this.currentEpoch();
 	}
 	canWrite(): boolean {
 		return this._info.role === SpaceRole.OWNER || this._info.role === SpaceRole.EDITOR;

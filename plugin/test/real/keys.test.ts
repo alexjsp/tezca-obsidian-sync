@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { b64u, identityFromSeed, newSpaceKey, randomBytes, wrapKey } from "../../src/core/crypto";
 import { makeCommitment } from "../../src/core/key-trust";
-import type { SpaceSync } from "../../src/core/space";
+import { SpaceSync } from "../../src/core/space";
 import { eventually } from "../helpers";
 import { claimAdmin, inviteMember, startDevice, startServer, type Device, type RealServer } from "./server";
 import { linkParams } from "../../src/core/setup";
@@ -75,6 +75,66 @@ describe("key trust (real server)", () => {
 		await eventually(() => s.vault.files.get("Team/after.md") === "after the rotation", 10_000, "new-key content reaches Sam");
 		await s.vault.userWrite("Team/from-sam.md", "hi");
 		await eventually(() => a.vault.files.get("Team/from-sam.md") === "hi", 10_000, "and back");
+	});
+});
+
+describe("committing rotated keys (real server)", () => {
+	async function teamWithSam() {
+		const alex = await claimAdmin(server, "Alex");
+		const sam = await inviteMember(server, alex, "Sam");
+		const a = await startDevice(server, alex, "a");
+		const s = await startDevice(server, sam, "s");
+		devices.push(a, s);
+		await a.vault.userWrite("Team/x.md", "x");
+		await eventually(() => a.engine.mirror!.index.live().some((e) => e.path === "Team/x.md"), 5000, "imported");
+		const spaceId = await a.engine.shareFolder("Team", "Team");
+		await eventually(() => a.engine.shares.has(spaceId), 10_000, "mounted");
+		const p = linkParams(await a.engine.createInvite(spaceId, "editor"))!;
+		await s.engine.joinShare(p.token!, p.k!, async () => "Team");
+		await eventually(() => s.engine.shares.has(spaceId), 10_000, "joined");
+		return { alex, sam, a, s, spaceId };
+	}
+
+	/** Sam's device trusts `epoch` and can write under it. */
+	async function samWritesUnder(s: Device, spaceId: string, epoch: number) {
+		const space = s.engine.shares.get(spaceId)!.space;
+		await eventually(() => space.currentEpoch() === epoch, 10_000, `Sam trusts epoch ${epoch}`);
+		await s.vault.userWrite("Team/from-sam.md", "hi");
+		await eventually(() => space.index.ydoc.getMap("files").size > 0 && !space.index.hasPending, 10_000, "Sam's write accepted");
+	}
+
+	it("rotating a shared folder that isn't mounted on this device still commits the new key", async () => {
+		const { alex, a, s, spaceId } = await teamWithSam();
+		const bob = await inviteMember(server, alex, "Bob");
+		const p = linkParams(await a.engine.createInvite(spaceId, "viewer"))!;
+		const b = await startDevice(server, bob, "b");
+		devices.push(b);
+		await b.engine.joinShare(p.token!, p.k!, async () => "Team");
+		await eventually(() => b.engine.shares.has(spaceId), 10_000, "Bob joined");
+		const epoch = a.engine.shares.get(spaceId)!.space.currentEpoch();
+		// Alex's shared folder is no longer mounted in their vault (they still own it).
+		a.engine.mounts!.remove(spaceId, "tezca-local");
+		await eventually(() => !a.engine.shares.has(spaceId), 10_000, "unmounted");
+
+		await a.engine.removeHostUser(bob.id.signPk);
+		await samWritesUnder(s, spaceId, epoch + 1);
+	});
+
+	it("an owner device commits a key it made whose rotation was interrupted", async () => {
+		const { a, s, spaceId } = await teamWithSam();
+		const space = a.engine.shares.get(spaceId)!.space;
+		const epoch = space.currentEpoch() + 1;
+		const key = newSpaceKey();
+		// The rotation reaches the host, but the device stops before committing the key.
+		await SpaceSync.rememberOwnKey(a.store, spaceId, epoch, key);
+		const info = space.info;
+		await a.engine.primary.shareApi.rotate(spaceId, epoch, info.members.map((m) => ({ signPk: m.signPk, wrapped: wrapKey(key, m.boxPk) })));
+		await a.engine.stop();
+		devices = devices.filter((d) => d !== a);
+		const a2 = await startDevice(server, a.user, "a", a.vault, a.store);
+		devices.push(a2);
+		await eventually(() => a2.engine.shares.get(spaceId)?.space.currentEpoch() === epoch, 10_000, "Alex's device trusts the key it made");
+		await samWritesUnder(s, spaceId, epoch);
 	});
 });
 

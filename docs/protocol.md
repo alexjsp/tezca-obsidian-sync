@@ -422,7 +422,10 @@ back to trust on first use, and then only for the keys the device actually holds
 
 Untrusted keys are used only to read, and are replaced if the host later offers a different key
 for that epoch. Owners commit new keys when they rotate, and devices commit trusted keys that lack a
-commitment.
+commitment. A rotating device remembers the key it made before asking the host to rotate, so it
+trusts and commits that key even if it's interrupted first; a share that isn't mounted on the
+rotating device is opened just long enough to write the commitment. While the host reports an epoch
+whose key a device doesn't trust yet, the device holds its writes until it does.
 
 Devices encrypt with the newest epoch they have ever trusted, never an older one, even if the host
 later reports an older epoch. When a device starts trusting a newer epoch, it fetches a fresh full

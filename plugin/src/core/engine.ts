@@ -714,9 +714,9 @@ export class SyncEngine {
 	async setRole(spaceId: string, signPk: Uint8Array, role: ShareRole): Promise<void> {
 		const l = this.shareLink(spaceId);
 		await l.shareApi.setRole(spaceId, signPk, role);
-		// Vouch for a new owner, so other members' devices accept the keys they rotate.
-		if (role === "owner") this.shares.get(spaceId)?.space.recordOwner(b64u(signPk));
 		await this.refreshInfos(l);
+		// Vouch for a new owner, so other members' devices accept the keys they rotate.
+		if (role === "owner") await this.inShareIndex(l, spaceId, (space) => space.recordOwner(b64u(signPk)));
 	}
 
 	/** Remove a member, then rotate the space key so they can't read anything new. */
@@ -732,14 +732,50 @@ export class SyncEngine {
 		const info = l.infos.get(spaceId);
 		if (!info) throw new Error("Not a member of this share");
 		const key = newSpaceKey();
+		const epoch = info.epoch + 1;
+		// Remember first that we made this key, so it still gets committed if we're interrupted.
+		await SpaceSync.rememberOwnKey(this.opts.store, spaceId, epoch, key);
 		await l.shareApi.rotate(
 			spaceId,
-			info.epoch + 1,
+			epoch,
 			info.members.map((m) => ({ signPk: m.signPk, wrapped: wrapKey(key, m.boxPk) })),
 		);
-		// Commit to the new key (signed), so members' devices accept it from us and not from the host.
-		await this.shares.get(spaceId)?.space.trustOwnKey(info.epoch + 1, key);
 		await this.refreshInfos(l);
+		// Commit to the new key (signed), so members' devices accept it from us and not from the host.
+		await this.inShareIndex(l, spaceId, (space) => space.trustOwnKey(epoch, key));
+	}
+
+	/**
+	 * Run `fn` on a share's space: the mounted one, or, for a share that isn't mounted on this
+	 * device, the space opened just long enough to write to its index.
+	 */
+	private async inShareIndex(l: HostLink, spaceId: string, fn: (space: SpaceSync) => void | Promise<void>): Promise<void> {
+		// Being mounted (or opened for this) right now: wait a little for that to finish.
+		for (const end = Date.now() + 15_000; this.starting.has(spaceId) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 100));
+		const mounted = this.shares.get(spaceId);
+		if (mounted) return void (await fn(mounted.space));
+		if (this.starting.has(spaceId) || this.stopped) {
+			// (A key we made is still committed when the share next opens: it's remembered.)
+			log.warn(`couldn't update the index of ${spaceId} now: it's still being opened`);
+			return;
+		}
+		const info = l.infos.get(spaceId);
+		if (!info) return;
+		this.starting.add(spaceId);
+		const space = new SpaceSync(l.conn, this.opts.store, this.opts.identity, info);
+		const wait = (p: Promise<unknown>, ms: number) => Promise.race([p, new Promise((r) => setTimeout(r, ms))]);
+		try {
+			await space.start();
+			await waitOnline(l.conn, 15_000).catch(() => undefined);
+			await wait(space.index.whenSynced(), 15_000);
+			await fn(space);
+			// Until what we wrote reaches the server (or we give up; it's kept and sent next time).
+			for (const end = Date.now() + 15_000; space.index.hasPending && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+		} finally {
+			await space.stop();
+			this.starting.delete(spaceId);
+			if (this.mounts?.get(spaceId)) this.syncMounts(); // in case mounting it was skipped meanwhile
+		}
 	}
 
 	/**

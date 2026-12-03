@@ -4,6 +4,7 @@ import { HostConnection } from "../src/core/connection";
 import * as Y from "yjs";
 import { SpaceKind, SpaceRole } from "../src/proto/tezca/v1/sync_pb";
 import { ad, b64u, identityFromSeed, newSpaceKey, randomBytes, seal, sigMsg, sign, unwrapKey, wrapKey, type Identity } from "../src/core/crypto";
+import { makeCommitment } from "../src/core/key-trust";
 import { createSpace, listSpaces, waitOnline } from "../src/core/setup";
 import { SpaceSync } from "../src/core/space";
 import { MemoryStore } from "../src/core/store";
@@ -133,6 +134,31 @@ describe("key epochs never go backwards", () => {
 		expect(space.epochAllowed("index", 0, head + 2n)).toBe("reject");
 		expect(space.epochAllowed("index", 1, head + 5n)).toBe("ok");
 		expect(space.epochAllowed("some-new-doc", 0, 1n)).toBe("reject");
+	});
+});
+
+describe("a newer key not trusted yet", () => {
+	it("holds writes until it's trusted, instead of retrying every second", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const space = await openSpace(host, id, spaceId);
+		await eventually(() => space.canEncrypt(0) && space.index.ydoc.getMap("keys").has("0") && !space.index.hasPending, 3000, "committed");
+		// Another of the user's devices rotated; its commitment hasn't arrived here yet.
+		const key1 = injectKey(host, spaceId, 1);
+		await space.refreshInfo();
+		let pushes = 0;
+		const send = space.conn.send.bind(space.conn);
+		space.conn.send = ((m: Parameters<typeof send>[0]) => {
+			if (m?.case === "pushUpdate") pushes++;
+			return send(m);
+		}) as typeof send;
+		space.index.ydoc.getMap("m").set("x", 1);
+		await new Promise((r) => setTimeout(r, 1500));
+		expect(pushes).toBe(0);
+		expect(space.index.hasPending).toBe(true);
+		// The commitment arrives: the write goes out under the new key.
+		space.index.ydoc.getMap<string>("keys").set("1", JSON.stringify(makeCommitment(id, spaceId, 1, key1)));
+		await eventually(() => !space.index.hasPending, 3000, "sent");
+		expect(space.currentEpoch()).toBe(1);
 	});
 });
 
