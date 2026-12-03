@@ -1,5 +1,5 @@
 // Host bootstrap flows: claim, invites, redeem, pairing, root space creation.
-import { SpaceKind, type SpaceInfo } from "../proto/tezca/v1/sync_pb";
+import { HostRole, SpaceKind, type SpaceInfo } from "../proto/tezca/v1/sync_pb";
 import type { HostConnection } from "./connection";
 import {
 	b64u,
@@ -295,6 +295,44 @@ export async function createSpace(conn: HostConnection, identity: Identity, name
 	);
 	if (!res.space) throw new Error("server returned no space");
 	return res.space;
+}
+
+export type HostRoleName = "admin" | "member" | "guest";
+
+/** A host role as settings store it, or null when the host didn't say. */
+export function hostRoleName(role: HostRole | undefined): HostRoleName | null {
+	if (role === HostRole.ADMIN) return "admin";
+	if (role === HostRole.MEMBER) return "member";
+	if (role === HostRole.GUEST) return "guest";
+	return null;
+}
+
+export interface AccountSpaces {
+	/** This account's role on the host, as the host said when the connection signed in. */
+	role: HostRoleName | null;
+	/** The account's synced vaults. */
+	roots: SpaceInfo[];
+	/** The account's profile space (where a guest's list of shared folders lives), if it has one. */
+	profile: SpaceInfo | null;
+	/** A guest: `profile` is the only space they can sync, so there's nothing to choose. */
+	guest: boolean;
+}
+
+/**
+ * What an identity has on a host, for a device connecting to it (pairing, recovery, an invite).
+ * Guests can't have synced vaults, only a profile space. When a guest has none yet (a join that
+ * redeemed its invite but stopped before creating it), it's created here, named `profileName`.
+ */
+export async function accountSpaces(conn: HostConnection, identity: Identity, profileName: string): Promise<AccountSpaces> {
+	await waitOnline(conn);
+	const role = hostRoleName(conn.authInfo?.role);
+	const spaces = await listSpaces(conn);
+	const roots = spaces.filter((s) => s.kind === SpaceKind.ROOT);
+	let profile = spaces.find((s) => s.kind === SpaceKind.PROFILE) ?? null;
+	// An older host that doesn't send a role: an account with only a profile space is a guest.
+	const guest = role === "guest" || (role === null && !roots.length && !!profile);
+	if (guest && !profile) profile = await createSpace(conn, identity, profileName, SpaceKind.PROFILE);
+	return { role, roots, profile, guest };
 }
 
 /** Wait until a connection is online (or fails terminally). */

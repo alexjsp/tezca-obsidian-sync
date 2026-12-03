@@ -95,14 +95,21 @@ export class TezcaSettingTab extends PluginSettingTab {
 
 		// ── Devices ──
 		heading(containerEl, "Devices");
+		const guest = p.settings.hostRole === "guest";
 		new Setting(containerEl)
 			.setName("Pair another device")
-			.setDesc("Show a one-time QR code and link that connects another device to this vault.")
+			.setDesc(
+				guest
+					? "Show a one-time QR code and link that connects another device to your shared folders."
+					: "Show a one-time QR code and link that connects another device to this vault.",
+			)
 			.addButton((b) => b.setButtonText("Pair device").setCta().onClick(() => void p.pairDevice()));
-		new Setting(containerEl)
-			.setName("Another synced vault")
-			.setDesc("Connect a different Obsidian vault as its own synced vault, with the same identity.")
-			.addButton((b) => b.setButtonText("Create link").onClick(() => void p.pairDevice(true)));
+		// Guests can't have synced vaults of their own on this host.
+		if (!guest)
+			new Setting(containerEl)
+				.setName("Another synced vault")
+				.setDesc("Connect a different Obsidian vault as its own synced vault, with the same identity.")
+				.addButton((b) => b.setButtonText("Create link").onClick(() => void p.pairDevice(true)));
 		new Setting(containerEl)
 			.setName("Recovery key")
 			.setDesc("The only way back in if you lose every device.")

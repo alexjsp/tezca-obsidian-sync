@@ -15,11 +15,23 @@ import {
 } from "./core/crypto";
 import { NO_CONFIG, anyConfig, type ConfigCategories } from "./core/config-sync";
 import { SyncEngine, type EngineStatus } from "./core/engine";
-import { HostApi, ShareApi, createRootSpace, createSpace, httpResponse, linkParams, listSpaces, normalizeHost, parseDeepLink, waitOnline, type HttpFn } from "./core/setup";
+import {
+	HostApi,
+	HttpError,
+	ShareApi,
+	accountSpaces,
+	createRootSpace,
+	hostRoleName,
+	httpResponse,
+	linkParams,
+	normalizeHost,
+	parseDeepLink,
+	type HttpFn,
+} from "./core/setup";
 import { SpaceSync } from "./core/space";
 import { IdbStore } from "./core/store";
 import { log } from "./core/util";
-import { HostRole, SpaceKind, type AuthOk } from "./proto/tezca/v1/sync_pb";
+import type { AuthOk } from "./proto/tezca/v1/sync_pb";
 import { DeletedFilesModal, HistoryModal } from "./obsidian/history-modal";
 import { ShareModal } from "./obsidian/share-modal";
 import { EditorBindings } from "./obsidian/editor";
@@ -65,6 +77,13 @@ const DEFAULT_SETTINGS: TezcaSettings = {
 
 /** Monochrome take on assets/icon.svg (an obsidian mirror) for Obsidian's 100×100 icon grid. */
 const TEZCA_ICON = `<ellipse cx="50" cy="50" rx="34" ry="42" fill="none" stroke="currentColor" stroke-width="8"/><ellipse cx="50" cy="50" rx="23" ry="31" fill="currentColor" opacity="0.35"/><path d="M38 66 L62 30" stroke="currentColor" stroke-width="4" stroke-linecap="round" opacity="0.8"/>`;
+
+/** A share invite a guest join redeemed, kept (with the identity) until its folder is mounted. */
+interface PendingJoin {
+	host: string;
+	token: string;
+	k: string;
+}
 
 const COLORS = PROFILE_COLORS;
 const KEYSTORE = "tezca-keys";
@@ -374,7 +393,11 @@ export default class TezcaPlugin extends Plugin {
 
 	private async startEngineNow() {
 		await this.stopEngineNow();
-		if (!this.isConfigured) return this.renderStatus();
+		if (!this.isConfigured) {
+			// A guest join that stopped part way (offline, Obsidian closed): carry on from where it got to.
+			if (this.guestJoinUnfinished) void this.finishGuestJoin();
+			return this.renderStatus();
+		}
 		this.identity = await this.loadIdentity();
 		if (!this.identity) {
 			new Notice("Tezca: this device's identity key is missing. Re-pair it or restore with your recovery key in settings.", 10000);
@@ -405,7 +428,7 @@ export default class TezcaPlugin extends Plugin {
 		engine.profileChanged.on(() => this.adoptProfile());
 		// An admin can change this account's role; the host then reconnects us with the new one.
 		const syncRole = (ok: AuthOk) => {
-			const role = { [HostRole.ADMIN]: "admin", [HostRole.MEMBER]: "member", [HostRole.GUEST]: "guest" }[ok.role as number];
+			const role = hostRoleName(ok.role);
 			if (!role || role === this.settings.hostRole) return;
 			this.settings.hostRole = role;
 			void this.saveSettings();
@@ -437,6 +460,7 @@ export default class TezcaPlugin extends Plugin {
 		}
 		if (this.engine !== engine) return;
 		void this.seedProfile(engine);
+		void this.mountPendingJoin(engine);
 		this.rebindOpenEditors();
 	}
 
@@ -563,31 +587,97 @@ export default class TezcaPlugin extends Plugin {
 			"Join",
 		);
 		if (!ok) return;
-		const id = newIdentity();
+		// An earlier attempt on this host that stopped part way already spent the invite on its
+		// identity: carry on with that one (redeeming again with the same key is allowed).
+		const earlier = this.guestJoinUnfinished && this.settings.host === host ? await this.loadIdentity() : null;
+		const id = earlier ?? newIdentity();
 		await new ShareApi(this.api(host), id).redeemAsGuest(token);
-		await new Promise<void>((resolve) => new RecoveryKeyModal(this.app, recoveryKey(id.seed), resolve).open());
-		const conn = new HostConnection({ host, identity: id, deviceId: this.settings.deviceId, clientVersion: this.manifest.version });
-		conn.start();
+		// The invite now belongs to this identity: keep it, and the invite, before anything else can fail.
+		await this.saveIdentity(id);
+		await (await this.keys()).put(this.pendingJoinKey, { host, token, k: secret } satisfies PendingJoin);
+		this.settings.host = host;
+		this.settings.spaceId = "";
+		this.settings.hostRole = "guest";
+		await this.saveSettings();
+		if (!earlier) await new Promise<void>((resolve) => new RecoveryKeyModal(this.app, recoveryKey(id.seed), resolve).open());
+		await this.finishGuestJoin();
+	}
+
+	private get pendingJoinKey() {
+		return `pending-guest-join/${this.settings.deviceId}`;
+	}
+
+	private async clearPendingGuestJoin() {
+		await (await this.keys()).delete(this.pendingJoinKey);
+	}
+
+	/** A guest joined a host (and has its identity) but has no profile space yet. */
+	get guestJoinUnfinished(): boolean {
+		return !!this.settings.host && !this.settings.spaceId && this.settings.hostRole === "guest";
+	}
+
+	private finishingGuestJoin = false;
+
+	/**
+	 * The rest of a guest join, after the invite is redeemed: find or create the profile space,
+	 * start syncing and mount the shared folder. Runs again on the next start if it fails.
+	 */
+	private async finishGuestJoin() {
+		if (this.finishingGuestJoin) return;
+		this.finishingGuestJoin = true;
 		try {
-			await waitOnline(conn);
-			const profile = await createSpace(conn, id, this.settings.displayName || this.app.vault.getName(), SpaceKind.PROFILE);
-			await this.stopEngine();
-			await this.saveIdentity(id);
-			this.settings.host = host;
-			this.settings.spaceId = profile.spaceId;
-			this.settings.hostRole = "guest";
-			await this.saveSettings();
+			const host = this.settings.host;
+			const id = this.identity ?? (await this.loadIdentity());
+			if (!id) return;
+			const conn = new HostConnection({ host, identity: id, deviceId: this.settings.deviceId, clientVersion: this.manifest.version });
+			conn.start();
+			try {
+				const acct = await accountSpaces(conn, id, this.settings.displayName || this.app.vault.getName());
+				if (!acct.profile) throw new Error("the host has no guest profile for this account");
+				await this.stopEngine();
+				this.settings.spaceId = acct.profile.spaceId;
+				this.settings.hostRole = acct.role ?? "guest";
+				await this.saveSettings();
+			} finally {
+				conn.stop();
+			}
+			// Starting sync mounts the shared folder (mountPendingJoin).
+			await this.startEngine();
+			this.settingTab.display();
+		} catch (e) {
+			log.error("guest join failed", e);
+			new Notice(`Tezca: couldn't finish joining: ${(e as Error).message}. Tezca will try again the next time Obsidian starts, or open the invite link again.`, 10000);
 		} finally {
-			conn.stop();
+			this.finishingGuestJoin = false;
 		}
-		await this.startEngine();
-		this.settingTab.display();
-		const engine = this.engine;
-		if (!engine) return;
-		const path = await engine.joinShare(token, secret, (n) => this.askMountPath(n), host);
-		if (!path) return;
-		new Notice(`Joined. The shared folder is at "${path}".`);
-		void this.offerRecommendedPlugins(engine, path);
+	}
+
+	private mountingPendingJoin = false;
+
+	/** Mount the shared folder a guest join was for, once sync runs (again on each start until it works). */
+	private async mountPendingJoin(engine: SyncEngine) {
+		if (this.mountingPendingJoin) return;
+		this.mountingPendingJoin = true;
+		try {
+			const join = await (await this.keys()).get<PendingJoin>(this.pendingJoinKey);
+			if (!join || this.engine !== engine) return;
+			const path = await engine.joinShare(join.token, join.k, (n) => this.askMountPath(n), join.host);
+			await this.clearPendingGuestJoin();
+			if (!path) return;
+			new Notice(`Joined. The shared folder is at "${path}".`);
+			void this.offerRecommendedPlugins(engine, path);
+		} catch (e) {
+			log.error("joining the invited shared folder failed", e);
+			// The host refused the invite for good (revoked, expired, removed since): stop retrying.
+			if (e instanceof HttpError && e.status >= 400 && e.status < 500 && e.status !== 429) {
+				await this.clearPendingGuestJoin();
+				new Notice(`Tezca: couldn't join the shared folder: ${e.message}. Ask for a new invite link.`, 10000);
+				return;
+			}
+			new Notice(`Tezca: couldn't join the shared folder: ${(e as Error).message}. Tezca will try again the next time Obsidian starts.`, 10000);
+		} finally {
+			this.mountingPendingJoin = false;
+		}
 	}
 
 	/** After joining: offer the shared folder's recommended plugins this device doesn't have. */
@@ -704,38 +794,50 @@ export default class TezcaPlugin extends Plugin {
 		await this.connectSpace(normalizeHost(host), id, role);
 	}
 
-	/** Connect with `id`, let the user pick (or create) the vault space, and start syncing. */
+	/**
+	 * Connect with `id`, let the user pick (or create) the vault space, and start syncing. A guest
+	 * has no synced vaults, only a profile space listing their shared folders: that's used as is.
+	 * `role` is only a fallback for a host that doesn't say which role the account has.
+	 */
 	async connectSpace(host: string, id: Identity, role: string, preselectSpace?: string) {
 		const conn = new HostConnection({ host, identity: id, deviceId: this.settings.deviceId, clientVersion: this.manifest.version });
 		conn.start();
 		try {
-			await waitOnline(conn);
-			// Always let the user see and choose the synced vault (a pairing link only suggests one).
-			const roots = (await listSpaces(conn)).filter((s) => s.kind === SpaceKind.ROOT);
-			const fp = hex(id.signPk).slice(0, 16).match(/.{4}/g)!.join(" ");
-			const choices = roots
-				.sort((a, b) => (a.spaceId === preselectSpace ? -1 : b.spaceId === preselectSpace ? 1 : 0))
-				.map((s) => {
-					const name = new SpaceSync(conn, null as never, id, s).meta?.name ?? s.spaceId;
-					return {
-						label: name,
-						detail: s.spaceId === preselectSpace ? "The synced vault from the pairing link" : "Sync this vault with this existing synced vault",
-						value: s.spaceId,
-						cta: s.spaceId === preselectSpace,
-					};
-				});
-			choices.push({ label: `New synced vault "${this.app.vault.getName()}"`, detail: "Upload this vault as a new synced vault", value: "", cta: false });
-			const picked = roots.length
-				? await choose(this.app, "Choose a synced vault", `Account ${fp} on ${hostName(host)}. Which of its synced vaults should this Obsidian vault use? (The account key is shown in Tezca's settings on your other devices, under Advanced.)`, choices)
-				: "";
-			if (picked === null) return;
-			let spaceId = picked;
-			if (!spaceId) spaceId = (await createRootSpace(conn, id, this.app.vault.getName())).spaceId;
+			const acct = await accountSpaces(conn, id, this.settings.displayName || this.app.vault.getName());
+			let spaceId: string;
+			if (acct.guest) {
+				spaceId = acct.profile!.spaceId;
+			} else {
+				// Always let the user see and choose the synced vault (a pairing link only suggests one).
+				const fp = hex(id.signPk).slice(0, 16).match(/.{4}/g)!.join(" ");
+				const choices = acct.roots
+					.sort((a, b) => (a.spaceId === preselectSpace ? -1 : b.spaceId === preselectSpace ? 1 : 0))
+					.map((s) => {
+						const name = new SpaceSync(conn, null as never, id, s).meta?.name ?? s.spaceId;
+						return {
+							label: name,
+							detail: s.spaceId === preselectSpace ? "The synced vault from the pairing link" : "Sync this vault with this existing synced vault",
+							value: s.spaceId,
+							cta: s.spaceId === preselectSpace,
+						};
+					});
+				// Someone who joined as a guest and has since been made a member keeps their shared folders.
+				if (acct.profile)
+					choices.push({ label: "Shared folders only", detail: "Sync only your shared folders, as you did as a guest", value: acct.profile.spaceId, cta: acct.profile.spaceId === preselectSpace });
+				choices.push({ label: `New synced vault "${this.app.vault.getName()}"`, detail: "Upload this vault as a new synced vault", value: "", cta: false });
+				const picked =
+					choices.length > 1
+						? await choose(this.app, "Choose a synced vault", `Account ${fp} on ${hostName(host)}. Which of its synced vaults should this Obsidian vault use? (The account key is shown in Tezca's settings on your other devices, under Advanced.)`, choices)
+						: "";
+				if (picked === null) return;
+				spaceId = picked || (await createRootSpace(conn, id, this.app.vault.getName())).spaceId;
+			}
 			await this.stopEngine();
 			await this.saveIdentity(id);
+			await this.clearPendingGuestJoin();
 			this.settings.host = host;
 			this.settings.spaceId = spaceId;
-			this.settings.hostRole = role;
+			this.settings.hostRole = acct.role ?? (acct.guest ? "guest" : role);
 			await this.saveSettings();
 			new Notice("Tezca: connected. Syncing…");
 			await this.startEngine();

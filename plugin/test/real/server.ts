@@ -9,7 +9,7 @@ import WebSocket from "ws";
 import { HostConnection, type WSCtor } from "../../src/core/connection";
 import { identityFromSeed, randomBytes, type Identity } from "../../src/core/crypto";
 import { SyncEngine } from "../../src/core/engine";
-import { HostApi, createRootSpace, linkParams, waitOnline } from "../../src/core/setup";
+import { HostApi, accountSpaces, createRootSpace, linkParams, waitOnline } from "../../src/core/setup";
 import { MemoryStore } from "../../src/core/store";
 import { MemoryVault } from "../../src/core/vault";
 
@@ -134,6 +134,20 @@ export async function startDevice(server: RealServer, user: User, name: string, 
 	});
 	await engine.start();
 	return { user, name, vault, store, engine };
+}
+
+/**
+ * A new device signing in with `id` (from a pairing link or the recovery key), as the plugin's
+ * connectSpace does: what the account has on the host, a guest's profile space created if missing.
+ */
+export async function connectAccount(server: RealServer, id: Identity, deviceId: string) {
+	const conn = new HostConnection({ host: server.url, identity: id, deviceId, clientVersion: "test", WebSocketImpl: NodeWS });
+	conn.start();
+	try {
+		return await accountSpaces(conn, id, "profile");
+	} finally {
+		conn.stop();
+	}
 }
 
 /**

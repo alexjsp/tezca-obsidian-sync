@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { Device } from "../support/device";
-import { claimHost, openDeepLink } from "../support/flows";
+import { claimHost, openDeepLink, pasteSetupLink } from "../support/flows";
 import { TezcaServer } from "../support/server";
 import { waitConverged } from "../support/vault";
 import { sleep, waitFor } from "../support/wait";
@@ -14,6 +14,7 @@ describe("guests and cross-host shares", function () {
 	let alice: Device;
 	let carol: Device;
 	let dave: Device;
+	let carol2: Device | undefined;
 
 	before(async function () {
 		[aliceHost, daveHost] = await Promise.all([TezcaServer.start({ TEZCA_GUEST_QUOTA_MB: "1" }), TezcaServer.start()]);
@@ -30,7 +31,7 @@ describe("guests and cross-host shares", function () {
 	});
 
 	after(async function () {
-		for (const d of [alice, carol, dave]) await d?.quit();
+		for (const d of [alice, carol, carol2, dave]) await d?.quit();
 		await aliceHost?.stop();
 		await daveHost?.stop();
 	});
@@ -60,6 +61,22 @@ describe("guests and cross-host shares", function () {
 		await carol.openSettings();
 		await carol.find(".tezca-settings-note", { text: /You're using Tezca as a guest/ });
 		await carol.closeSettings();
+	});
+
+	it("a guest pairs another device: it gets the shared folder, with no synced vault to choose", async function () {
+		carol2 = await Device.launch("carol2");
+		await carol.openSettings();
+		const page = await carol.exec(() => document.querySelector(".tezca-settings")?.textContent ?? "");
+		assert.ok(!page.includes("Another synced vault"), "guests can't have synced vaults of their own");
+		await carol.clickButton("Pair device");
+		const link = await carol.takeLink("Pair another device");
+		await carol.closeSettings();
+		await pasteSetupLink(carol2, link);
+		await carol2.waitForFile("Club/Rules.md", "1. Be nice.\n");
+		assert.deepEqual(await carol2.modalTitles(), [], "nothing to choose for a guest");
+		assert.equal(await carol2.exec(({ plugins }) => plugins.tezcaSync.engine?.isProfile), true);
+		assert.equal(carol2.exists("Carol's diary.md"), false);
+		await carol2.closeSettings();
 	});
 
 	it("a guest over their storage quota is told, and the file stays on their device", async function () {

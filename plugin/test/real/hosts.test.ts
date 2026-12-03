@@ -1,10 +1,11 @@
 // Cross-host shares and guests (M4) against two real Go servers: protocol.md "Cross-host shares and guests".
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { linkParams } from "../../src/core/setup";
+import { b64u, fromB64u, identityFromSeed, randomBytes, recoveryKey, seedFromRecovery } from "../../src/core/crypto";
+import { HostApi, ShareApi, linkParams } from "../../src/core/setup";
 import { MemoryVault } from "../../src/core/vault";
 import { SpaceKind } from "../../src/proto/tezca/v1/sync_pb";
 import { eventually } from "../helpers";
-import { claimAdmin, hostlessGuest, startDevice, startServer, type Device, type RealServer, type User } from "./server";
+import { claimAdmin, connectAccount, hostlessGuest, startDevice, startServer, type Device, type RealServer, type User } from "./server";
 
 let hostA: RealServer;
 let hostB: RealServer;
@@ -84,8 +85,15 @@ describe("cross-host shares and guests (two real servers)", () => {
 		await g1.vault.userWrite("Family/recipes.md", "Pancakes\nWaffles");
 		await eventually(() => text(a, "Family/recipes.md") === "Pancakes\nWaffles", 10_000, "guest edit reaches Alex");
 
-		// A second device of the guest (paired through host A) mounts the same share.
-		const g2 = await device(hostA, gus, "g2");
+		// A second device of the guest, paired through host A the way the plugin does it, mounts the same share.
+		const api = new HostApi(hostA.url);
+		const pairing = linkParams((await api.createPairing(gus.id, { seed: b64u(gus.id.seed), host: hostA.url, spaceId: gus.rootSpaceId })).link)!;
+		const payload = await api.fetchPairing(pairing.id, pairing.k);
+		const paired = identityFromSeed(fromB64u(payload.seed));
+		const acct = await connectAccount(hostA, paired, "g2");
+		expect(acct).toMatchObject({ role: "guest", guest: true, roots: [] });
+		expect(acct.profile!.spaceId).toBe(gus.rootSpaceId);
+		const g2 = await device(hostA, { ...gus, id: paired, rootSpaceId: acct.profile!.spaceId }, "g2");
 		await eventually(() => text(g2, "Family/recipes.md") === "Pancakes\nWaffles", 15_000, "guest's second device");
 		// The guest's own files are never uploaded anywhere.
 		await g1.engine.idle();
@@ -93,5 +101,59 @@ describe("cross-host shares and guests (two real servers)", () => {
 		expect(g1.engine.space!.index.ydoc.getMap("files").size).toBe(0);
 		// Guests can't create shares.
 		await expect(g1.engine.shareFolder("Family", "x")).rejects.toThrow();
+	});
+
+	it("a guest who loses every device gets their shared folders back with the recovery key", async () => {
+		const alex = await claimAdmin(hostA, "Alex");
+		const a = await device(hostA, alex, "a", { "Family/recipes.md": "Pancakes" });
+		const spaceId = await a.engine.shareFolder("Family", "Family");
+		await eventually(() => a.engine.shares.has(spaceId), 10_000, "mounted");
+		await a.engine.idle();
+		const invite = await a.engine.createInvite(spaceId, "editor");
+		const link = params(invite);
+		const gus = await hostlessGuest(hostA, "Gus", invite);
+		const g1 = await device(hostA, gus, "g1");
+		await g1.engine.joinShare(link.token, link.k, async () => "Family", link.host);
+		await eventually(() => text(g1, "Family/recipes.md") === "Pancakes", 10_000, "guest gets the share");
+		await g1.engine.stop();
+		devices = devices.filter((d) => d !== g1);
+
+		const restored = identityFromSeed(seedFromRecovery(recoveryKey(gus.id.seed)));
+		const acct = await connectAccount(hostA, restored, "g3");
+		expect(acct).toMatchObject({ role: "guest", guest: true });
+		expect(acct.profile!.spaceId).toBe(gus.rootSpaceId);
+		const g3 = await device(hostA, { ...gus, id: restored, rootSpaceId: acct.profile!.spaceId }, "g3");
+		await eventually(() => text(g3, "Family/recipes.md") === "Pancakes", 15_000, "restored guest device mounts the share");
+		expect(g3.engine.isProfile).toBe(true);
+	});
+
+	it("a guest join that stopped after redeeming the invite resumes with the same identity", async () => {
+		const alex = await claimAdmin(hostA, "Alex");
+		const a = await device(hostA, alex, "a", { "Family/recipes.md": "Pancakes" });
+		const spaceId = await a.engine.shareFolder("Family", "Family");
+		await eventually(() => a.engine.shares.has(spaceId), 10_000, "mounted");
+		await a.engine.idle();
+		const link = params(await a.engine.createInvite(spaceId, "editor"));
+
+		// Redeemed, then the device went away before creating its profile space.
+		const id = identityFromSeed(randomBytes(32));
+		await new ShareApi(new HostApi(hostA.url), id).redeemAsGuest(link.token);
+		const acct = await connectAccount(hostA, id, "g1");
+		expect(acct).toMatchObject({ role: "guest", guest: true, roots: [] });
+		expect(acct.profile!.kind).toBe(SpaceKind.PROFILE);
+		// Asking again finds that profile rather than making another.
+		expect((await connectAccount(hostA, id, "g1")).profile!.spaceId).toBe(acct.profile!.spaceId);
+
+		const g1 = await device(hostA, { name: "Gus", id, rootSpaceId: acct.profile!.spaceId }, "g1");
+		// The same invite still works for the identity it was spent on.
+		expect(await g1.engine.joinShare(link.token, link.k, async () => "Family", link.host)).toBe("Family");
+		await eventually(() => text(g1, "Family/recipes.md") === "Pancakes", 10_000, "resumed guest gets the share");
+	});
+
+	it("a member's new device is offered their synced vaults, not a guest profile", async () => {
+		const alex = await claimAdmin(hostA, "Alex");
+		const acct = await connectAccount(hostA, alex.id, "a2");
+		expect(acct).toMatchObject({ role: "admin", guest: false, profile: null });
+		expect(acct.roots.map((s) => s.spaceId)).toEqual([alex.rootSpaceId]);
 	});
 });
