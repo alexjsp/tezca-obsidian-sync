@@ -80,6 +80,8 @@ export class SpaceSync implements SpaceContext {
 	readonly docApplied = new Emitter<string>();
 	/** First full DocHeads list received after (re)connect. */
 	readonly headsLoaded = new Emitter<void>();
+	/** More of the space's keys became trusted on this device. */
+	readonly trustGrew = new Emitter<void>();
 	private headsReady = false;
 	private offs: (() => void)[] = [];
 	private seqsDirty = false;
@@ -205,9 +207,39 @@ export class SpaceSync implements SpaceContext {
 		await store.put(k, { ...prev, [epoch]: keyFingerprint(key) });
 	}
 
+	/** Key fingerprints (epoch → fp) another of the user's devices vouched for (see addAnchors). */
+	private anchors = new Map<number, string>();
+
+	/**
+	 * Fingerprints of a space's keys that reached this device out of band, from another of the
+	 * user's devices (a pairing link, or the mount table in the user's own vault): matching keys
+	 * are trusted, and the space never falls back to trust on first use.
+	 */
+	static async addAnchors(store: LocalStore, spaceId: string, fps: Record<string, string>): Promise<void> {
+		const valid = Object.entries(fps).filter(([e, fp]) => /^\d+$/.test(e) && typeof fp === "string");
+		if (!valid.length) return;
+		const k = `keyanchors/${spaceId}`;
+		const prev = (await store.get<Record<string, string>>(k)) ?? {};
+		const next = { ...prev, ...Object.fromEntries(valid) };
+		if (valid.every(([e, fp]) => prev[e] === fp)) return;
+		await store.put(k, next);
+	}
+
+	/** Fingerprints of the keys this device trusts (epoch → fp), to vouch for them elsewhere. */
+	trustedFingerprints(): Record<string, string> {
+		const out: Record<string, string> = {};
+		for (const e of this.trust?.epochs ?? []) {
+			const k = this.keys.get(e);
+			if (k) out[e] = keyFingerprint(k);
+		}
+		return out;
+	}
+
 	private async loadTrust(): Promise<void> {
 		const own = await this.store.get<Record<string, string>>(`ownkeys/${this.spaceId}`);
 		this.ownKeys = new Map(Object.entries(own ?? {}).map(([e, fp]) => [Number(e), fp]));
+		const anchors = await this.store.get<Record<string, string>>(`keyanchors/${this.spaceId}`);
+		this.anchors = new Map(Object.entries(anchors ?? {}).map(([e, fp]) => [Number(e), fp]));
 		const saved = await this.store.get<TrustState>(`keytrust/${this.spaceId}`);
 		if (saved) {
 			this.trust = {
@@ -317,6 +349,7 @@ export class SpaceSync implements SpaceContext {
 		if (!t || !added.length) return;
 		const top = Math.max(...added);
 		t.highest = Math.max(t.highest, top);
+		this.trustGrew.emit();
 		// Older keys stay valid for what was written before this one arrived, not after: remember
 		// how far each doc had got (see epochAllowed).
 		if (top > Math.min(...t.epochs) && (t.pendingCut === null || top > t.pendingCut)) {
@@ -360,14 +393,15 @@ export class SpaceSync implements SpaceContext {
 
 	/**
 	 * The index has synced with the server for the first time on this device: decide which keys
-	 * to trust. A space with any key commitment needs one for every key. Only spaces from before
-	 * commitments (none at all) fall back to trusting the keys this device holds now.
+	 * to trust. A space with any key commitment needs one for every key, and so does one another
+	 * of the user's devices vouched for (anchors: the index could have been withheld). Only spaces
+	 * from before commitments, with no anchor, fall back to trusting the keys this device holds now.
 	 */
 	private finishBootstrap(): void {
 		const t = this.trust;
 		if (!t || !this.bootstrapping || this.stopped) return;
 		const commits = this.index.ydoc.getMap<string>("keys");
-		t.ceiling = commits.size ? -1 : Math.max(-1, ...this.keys.keys());
+		t.ceiling = commits.size || this.anchors.size ? -1 : Math.max(-1, ...this.keys.keys());
 		this.bootstrapping = false;
 		this.evaluateTrust();
 		void this.saveTrust();
@@ -399,8 +433,10 @@ export class SpaceSync implements SpaceContext {
 		}
 		for (const [epoch, key] of this.keys) {
 			if (t.epochs.has(epoch)) continue;
-			// A key this device made itself (a rotation whose commitment may not have been written).
-			const mine = this.ownKeys.get(epoch) === keyFingerprint(key);
+			// A key this device made itself (a rotation whose commitment may not have been written),
+			// or one another of the user's devices vouched for out of band (see addAnchors).
+			const fp = keyFingerprint(key);
+			const mine = this.ownKeys.get(epoch) === fp || this.anchors.get(epoch) === fp;
 			if (this.bootstrapping && !mine) continue;
 			let c: Commitment | null = null;
 			try {
@@ -414,7 +450,7 @@ export class SpaceSync implements SpaceContext {
 				const signer = this.personal ? c.by === this.myPk : t.owners.has(c.by);
 				ok = signer && commitmentValid(c, this.spaceId, epoch, key);
 				if (!ok) log.warn(`not trusting key epoch ${epoch} of space ${this.spaceId}: its commitment doesn't check out`);
-			} else ok = epoch <= t.ceiling; // from before commitments (trust on first use)
+			} else ok = !this.anchors.size && epoch <= t.ceiling; // from before commitments (trust on first use)
 			if (ok) {
 				t.epochs.add(epoch);
 				added.push(epoch);

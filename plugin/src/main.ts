@@ -851,6 +851,16 @@ export default class TezcaPlugin extends Plugin {
 		const payload = await this.api(host).fetchPairing(pairingId, secret);
 		const id = identityFromSeed(fromB64u(payload.seed));
 		if (payload.displayName && !this.settings.displayName) this.settings.displayName = payload.displayName;
+		// The keys the pairing device trusts came sealed in the link, past the host: trust exactly
+		// those for that vault (key-trust.ts), before this device first opens it.
+		if (payload.spaceId && payload.keys) {
+			const store = await IdbStore.open(`tezca-vault-${this.settings.deviceId}`);
+			try {
+				await SpaceSync.addAnchors(store, payload.spaceId, payload.keys);
+			} finally {
+				store.close();
+			}
+		}
 		await this.connectSpace(normalizeHost(payload.host || host), id, "member", payload.spaceId || undefined);
 	}
 
@@ -896,6 +906,7 @@ export default class TezcaPlugin extends Plugin {
 				host: this.settings.host,
 				spaceId: newVault ? "" : this.settings.spaceId,
 				displayName: this.settings.displayName,
+				...(newVault ? {} : { keys: this.engine?.root?.space.trustedFingerprints() }),
 			});
 			new LinkModal(
 				this.app,

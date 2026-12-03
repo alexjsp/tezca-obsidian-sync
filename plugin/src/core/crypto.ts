@@ -300,6 +300,8 @@ export interface PairingPayload {
 	host: string;
 	spaceId: string;
 	displayName?: string;
+	/** Fingerprints of the keys of `spaceId` the pairing device trusts (epoch → fp; older links lack it). */
+	keys?: Record<string, string>;
 }
 
 function pairingKey(secret: Uint8Array): Uint8Array {

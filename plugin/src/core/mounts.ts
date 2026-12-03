@@ -8,6 +8,22 @@ export interface Mount {
 	path: string;
 	/** Host of a share that isn't on the root/profile space's host (normalized URL). */
 	host?: string;
+	/**
+	 * Fingerprints of the share's keys this user's devices trust (epoch → key-trust.ts
+	 * keyFingerprint). Another of the user's devices opening the share trusts matching keys.
+	 */
+	keys?: Record<string, string>;
+}
+
+function parseKeys(v: unknown): Record<string, string> | undefined {
+	if (!v || typeof v !== "object") return undefined;
+	const out: Record<string, string> = {};
+	for (const [e, fp] of Object.entries(v)) if (/^\d+$/.test(e) && typeof fp === "string") out[e] = fp;
+	return Object.keys(out).length ? out : undefined;
+}
+
+function encode(m: Omit<Mount, "spaceId">): string {
+	return JSON.stringify({ path: m.path, ...(m.host ? { host: m.host } : {}), ...(m.keys ? { keys: m.keys } : {}) });
 }
 
 export class Mounts {
@@ -25,8 +41,9 @@ export class Mounts {
 		const raw: Mount[] = [];
 		this.map.forEach((v, spaceId) => {
 			try {
-				const { path, host } = JSON.parse(v) as { path: string; host?: string };
-				if (typeof path === "string" && !pathProblem(path)) raw.push({ spaceId, path, ...(typeof host === "string" && host ? { host } : {}) });
+				const { path, host, keys } = JSON.parse(v) as { path: string; host?: string; keys?: unknown };
+				const k = parseKeys(keys);
+				if (typeof path === "string" && !pathProblem(path)) raw.push({ spaceId, path, ...(typeof host === "string" && host ? { host } : {}), ...(k ? { keys: k } : {}) });
 			} catch {
 				/* ignore malformed */
 			}
@@ -49,7 +66,16 @@ export class Mounts {
 		const cur = this.get(spaceId);
 		const h = host ?? cur?.host;
 		if (cur?.path === path && cur?.host === h) return;
-		this.ydoc.transact(() => this.map.set(spaceId, JSON.stringify(h ? { path, host: h } : { path })), origin);
+		this.ydoc.transact(() => this.map.set(spaceId, encode({ path, host: h, keys: cur?.keys })), origin);
+	}
+
+	/** Add key fingerprints (epoch → fp) to a mounted share's entry (see Mount.keys). */
+	addKeys(spaceId: string, keys: Record<string, string>, origin?: unknown): void {
+		const cur = this.get(spaceId);
+		if (!cur) return;
+		const merged = { ...cur.keys, ...parseKeys(keys) };
+		if (Object.entries(merged).every(([e, fp]) => cur.keys?.[e] === fp)) return;
+		this.ydoc.transact(() => this.map.set(spaceId, encode({ ...cur, keys: merged })), origin);
 	}
 
 	remove(spaceId: string, origin?: unknown): void {

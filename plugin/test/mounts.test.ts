@@ -50,4 +50,14 @@ describe("mount paths", () => {
 		m.set("e", "Elsewhere");
 		expect(m.get("e")?.path).toBe("Elsewhere");
 	});
+	it("keeps a share's key fingerprints when the share moves, and drops malformed ones", () => {
+		const m = new Mounts(new Y.Doc());
+		m.set("s", "Team");
+		m.addKeys("s", { "0": "fp0" });
+		m.addKeys("s", { "1": "fp1", x: "bad" } as Record<string, string>);
+		m.set("s", "Moved");
+		expect(m.get("s")).toEqual({ spaceId: "s", path: "Moved", keys: { "0": "fp0", "1": "fp1" } });
+		m.map.set("t", JSON.stringify({ path: "Other", keys: { "0": 5 } }));
+		expect(m.get("t")).toEqual({ spaceId: "t", path: "Other" });
+	});
 });

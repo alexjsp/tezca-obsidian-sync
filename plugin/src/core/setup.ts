@@ -16,7 +16,8 @@ import {
 	type Identity,
 	type PairingPayload,
 } from "./crypto";
-import { encryptMeta, type SpaceMeta } from "./space";
+import { SpaceSync, encryptMeta, type SpaceMeta } from "./space";
+import type { LocalStore } from "./store";
 
 export interface HttpResponse {
 	status: number;
@@ -276,9 +277,14 @@ export async function createRootSpace(conn: HostConnection, identity: Identity, 
 	return createSpace(conn, identity, name, SpaceKind.ROOT);
 }
 
-export async function createSpace(conn: HostConnection, identity: Identity, name: string, kind: SpaceKind): Promise<SpaceInfo> {
+/**
+ * Create a space. With `store` (the device's local store), the device remembers it made the
+ * first key, so it trusts that key rather than whatever the host hands back.
+ */
+export async function createSpace(conn: HostConnection, identity: Identity, name: string, kind: SpaceKind, store?: LocalStore): Promise<SpaceInfo> {
 	const spaceId = randomId();
 	const key = newSpaceKey();
+	if (store) await SpaceSync.rememberOwnKey(store, spaceId, 0, key);
 	const meta: SpaceMeta = { name, created: Date.now() };
 	const res = await conn.request(
 		(rid) => ({

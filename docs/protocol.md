@@ -379,7 +379,10 @@ epoch until the rotation lands; that window is the time between the two requests
 
 A user's root space index doc also has a `Y.Map` named `mounts`: `space_id → Y.Map{path}`, the vault
 folder each share is mounted at. Every device of that user mounts the same shares at the same
-paths. The root space's mirror skips everything under a mount.
+paths. The root space's mirror skips everything under a mount. An entry may also have `keys`
+(`epoch → fp`): the share's keys the user's devices trust, added when a device joins or mounts the
+share and when it rotates or comes to trust a new key. Another of the user's devices opening the
+share stores them as key anchors first (see "Key commitments"); entries without `keys` still work.
 
 **Converting a folder** (owner): in one index transaction, add the mount and tombstone every root
 entry under the folder. Other devices then stop syncing those paths in the root space without
@@ -419,6 +422,16 @@ word for itself. A space's index doc has a `Y.Map` named `keys`: `epoch → JSON
 A device opening a space for the first time trusts no key until the space's index has synced with
 the server. If the index then has any commitment, every key needs one; only a space with none falls
 back to trust on first use, and then only for the keys the device actually holds.
+
+**Key anchors.** Fingerprints of trusted keys can also reach a device from another of the user's
+devices without going through the host in the clear: in a pairing link's payload (sealed with the
+link secret) for the root space, and in the share's mount entry (inside the user's own root index)
+for a share. A device trusts keys matching an anchor, and a space with any anchor never falls back
+to trust on first use, so an index that arrives empty doesn't make a host-supplied key trusted.
+A device that creates a space remembers the key it made, which serves the same purpose. What
+remains: a device opening a space from before commitments with no anchor at all (restoring with
+the recovery key, or an older pairing link or mount entry) still trusts on first use if the index
+it receives has no commitments.
 
 Untrusted keys are used only to read, and are replaced if the host later offers a different key
 for that epoch. Owners commit new keys when they rotate, and devices commit trusted keys that lack a
@@ -513,6 +526,10 @@ pending, and `prev` = JSON array of up to 20 earlier `blob` values (newest first
 
 ## Pairing payload (plugin-defined, opaque to the server)
 
-`ciphertext = nonce(24) ‖ xchacha20poly1305(JSON{seed, host, space_id, display_name}, AD = sigInput("ad-pairing"), key = BLAKE2b-256(key = secret, msg = "tezca/v1/pairing"))`
+`ciphertext = nonce(24) ‖ xchacha20poly1305(JSON{seed, host, space_id, display_name, keys?}, AD = sigInput("ad-pairing"), key = BLAKE2b-256(key = secret, msg = "tezca/v1/pairing"))`
+
+`keys` (`epoch → fp`, as in "Key commitments") lists the keys of `space_id` the pairing device
+trusts. The new device stores them as key anchors for that space before it first opens it. Older
+links without `keys` still work.
 
 The `secret` is 32 random bytes that travel only in the deep link (`k=`).

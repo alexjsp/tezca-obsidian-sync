@@ -10,7 +10,7 @@ import { DEFAULT_MAX_BLOB_BYTES, DiskMirror, LOCAL_ORIGIN, type MirrorNotice } f
 import { safeAvatar, safeColor, safeName } from "./presence";
 import { Mounts, mountPathProblem, safeFolderName, within, type Mount } from "./mounts";
 import { HostApi, ShareApi, createSpace, fetchHttp, listSpaces, normalizeHost, waitOnline, type HttpFn, type ShareRole } from "./setup";
-import type { TrustState } from "./key-trust";
+import { keyFingerprint, type TrustState } from "./key-trust";
 import { SpaceSync } from "./space";
 import type { LocalStore } from "./store";
 import { Emitter, log } from "./util";
@@ -427,8 +427,15 @@ export class SyncEngine {
 				this.notices.emit({ kind: "preserved", message: `The shared folder "${m.path}" was removed from this vault. Other members still have it; open its invite again to re-add it.` });
 				return;
 			}
+			// The keys the user's other devices trust for this share (from the mount table, in the
+			// user's own vault): trust matching keys, and never fall back to trust on first use.
+			const anchors = this.mounts?.get(m.spaceId)?.keys ?? m.keys;
+			if (anchors) await SpaceSync.addAnchors(this.opts.store, m.spaceId, anchors);
 			const space = new SpaceSync(l.conn, this.opts.store, this.opts.identity, info);
 			await space.start();
+			// And vouch for the keys this device trusts, for the next one.
+			space.trustGrew.on(() => this.anchorMount(space));
+			this.anchorMount(space);
 			const mirror = this.newMirror(l, space, m.path);
 			await mirror.start();
 			if (!(await this.opts.vault.exists(m.path))) await this.opts.vault.mkdir(m.path);
@@ -455,6 +462,13 @@ export class SyncEngine {
 		} finally {
 			this.starting.delete(m.spaceId);
 		}
+	}
+
+	/** Record the share keys this device trusts in its mount entry (see Mount.keys). */
+	private anchorMount(space: SpaceSync): void {
+		if (this.stopped || !this.mounts?.get(space.spaceId)) return;
+		const fps = space.trustedFingerprints();
+		if (Object.keys(fps).length) this.mounts.addKeys(space.spaceId, fps, LOCAL_ORIGIN);
 	}
 
 	/** Follow a mount folder being moved or deleted (before the mirrors see the events). */
@@ -594,7 +608,7 @@ export class SyncEngine {
 		if (problem) throw new Error(problem);
 		const l = this.primary;
 		await waitOnline(l.conn, 15_000);
-		const info = await createSpace(l.conn, this.opts.identity, name, SpaceKind.SHARE);
+		const info = await createSpace(l.conn, this.opts.identity, name, SpaceKind.SHARE, this.opts.store);
 		l.infos.set(info.spaceId, info);
 		await this.opts.store.put(`spaceinfo/${info.spaceId}`, toBinary(SpaceInfoSchema, info));
 		await root.mirror.handOver(folder, () => this.mounts!.set(info.spaceId, folder, LOCAL_ORIGIN));
@@ -641,7 +655,13 @@ export class SyncEngine {
 			if (top > Math.min(...epochs)) rec.pendingCut = top;
 			await this.opts.store.put(`keytrust/${res.space_id}`, rec);
 		}
-		if (this.mounts?.get(res.space_id)) return this.mounts.get(res.space_id)!.path; // already mounted
+		// Vouch for these keys to the user's other devices too (in the mount entry).
+		const fps = Object.fromEntries(keys.map((k) => [String(k.epoch), keyFingerprint(k.key)]));
+		await SpaceSync.addAnchors(this.opts.store, res.space_id, fps);
+		if (this.mounts?.get(res.space_id)) {
+			this.mounts.addKeys(res.space_id, fps, LOCAL_ORIGIN);
+			return this.mounts.get(res.space_id)!.path; // already mounted
+		}
 		const info = l.infos.get(res.space_id);
 		const name = info ? new SpaceSync(l.conn, this.opts.store, this.opts.identity, info).meta?.name : undefined;
 		const path = await mountPath(safeFolderName(name ?? "Shared"));
@@ -649,6 +669,7 @@ export class SyncEngine {
 		const problem = mountPathProblem(path, this.mounts!.all());
 		if (problem) throw new Error(problem);
 		this.mounts!.set(res.space_id, path, LOCAL_ORIGIN, l === this.primary ? undefined : l.host);
+		this.mounts!.addKeys(res.space_id, fps, LOCAL_ORIGIN);
 		return path;
 	}
 
@@ -743,6 +764,7 @@ export class SyncEngine {
 		await this.refreshInfos(l);
 		// Commit to the new key (signed), so members' devices accept it from us and not from the host.
 		await this.inShareIndex(l, spaceId, (space) => space.trustOwnKey(epoch, key));
+		this.mounts?.addKeys(spaceId, { [epoch]: keyFingerprint(key) }, LOCAL_ORIGIN);
 	}
 
 	/**
