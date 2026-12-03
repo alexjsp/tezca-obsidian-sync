@@ -43,6 +43,79 @@ async function whileBClosed(env: Awaited<ReturnType<typeof pair>>, whileClosed: 
 
 const allPaths = (c: Client) => [...c.vault.files.keys()].filter((p) => !p.startsWith(".")).sort();
 
+describe("a rename onto the path of a deleted note", () => {
+	it("while the other device is closed: the renamed note wins, the deleted one stays deleted", async () => {
+		const env = await pair({ "x.md": "OLD X deleted", "z.md": "Z content kept" });
+		const b2 = await whileBClosed(env, async () => {
+			await env.a.vault.remove("x.md");
+			await env.a.engine.idle();
+			await env.a.vault.rename("z.md", "x.md");
+		});
+		expect(snapshotVault(env.a.vault)).toEqual({ "x.md": "Z content kept" });
+		expect(snapshotVault(b2.vault)).toEqual({ "x.md": "Z content kept" });
+		expect(allPaths(b2)).toEqual(["x.md"]);
+	});
+
+	it("live, in one index update: the renamed note wins", async () => {
+		const { a, b } = await pair({ "x.md": "OLD X deleted", "z.md": "Z content kept" });
+		await a.vault.remove("x.md");
+		await a.vault.rename("z.md", "x.md");
+		await a.engine.idle();
+		await converged(a, b);
+		expect(snapshotVault(a.vault)).toEqual({ "x.md": "Z content kept" });
+		expect(snapshotVault(b.vault)).toEqual({ "x.md": "Z content kept" });
+		expect(allPaths(b)).toEqual(["x.md"]);
+	});
+
+	it("an edit made to the deleted note while closed is kept, and the rename still lands", async () => {
+		const env = await pair({ "x.md": "OLD X deleted", "z.md": "Z content kept" });
+		// B edits x.md while closed, A deletes it and renames z.md onto it.
+		const b2 = await whileBClosed(env, async () => {
+			env.b.vault.files.set("x.md", "OLD X deleted, but edited on B");
+			await env.a.vault.remove("x.md");
+			await env.a.engine.idle();
+			await env.a.vault.rename("z.md", "x.md");
+		});
+		await converged(env.a, b2);
+		expect(env.a.vault.files.get("x.md")).toBe("Z content kept");
+		expect(b2.vault.files.get("x.md")).toBe("Z content kept");
+		// B's edit survives somewhere on B, and z.md doesn't come back.
+		expect([...b2.vault.files.values()]).toContain("OLD X deleted, but edited on B");
+		expect(allPaths(env.a)).not.toContain("z.md");
+		expect(allPaths(b2)).not.toContain("z.md");
+	});
+
+	it("a chain of renames while closed (x → y, then z → x) moves both notes", async () => {
+		const env = await pair({ "x.md": "X text", "z.md": "Z text" });
+		const b2 = await whileBClosed(env, async () => {
+			await env.a.vault.rename("x.md", "y.md");
+			await env.a.engine.idle();
+			await env.a.vault.rename("z.md", "x.md");
+		});
+		expect(snapshotVault(b2.vault)).toEqual({ "x.md": "Z text", "y.md": "X text" });
+		expect(allPaths(b2)).toEqual(["x.md", "y.md"]);
+	});
+
+	for (const closed of [true, false])
+		it(`two notes swapping names ${closed ? "while closed" : "live"} keep their text`, async () => {
+			const env = await pair({ "x.md": "X text", "z.md": "Z text" });
+			const swap = async () => {
+				await env.a.vault.rename("x.md", "t.md");
+				await env.a.vault.rename("z.md", "x.md");
+				await env.a.vault.rename("t.md", "z.md");
+			};
+			let b = env.b;
+			if (closed) b = await whileBClosed(env, swap);
+			else {
+				await swap();
+				await converged(env.a, b);
+			}
+			expect(snapshotVault(env.a.vault)).toEqual({ "x.md": "Z text", "z.md": "X text" });
+			expect(snapshotVault(b.vault)).toEqual({ "x.md": "Z text", "z.md": "X text" });
+			expect(allPaths(b)).toEqual(["x.md", "z.md"]);
+		});
+});
+
 describe("a note renamed and then deleted elsewhere", () => {
 	it("while the other device is closed: it stays deleted", async () => {
 		const env = await pair({ "old.md": "hello\n", "keep.md": "k" });
@@ -82,4 +155,3 @@ describe("a note renamed and then deleted elsewhere", () => {
 		expect(Object.values(snapshotVault(b2.vault))).toContain("hello\nedited on B\n");
 	});
 });
-

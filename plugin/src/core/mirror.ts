@@ -595,6 +595,7 @@ export class DiskMirror {
 			(item.kind === "file" ? diskFiles : diskFolders).set(canonicalPath(rel), item.path);
 		}
 		if (await this.detectOfflineRenames(byPath, diskFiles)) byPath = this.index.resolvePaths().byPath;
+		const allFiles = new Map(diskFiles);
 
 		const plan: (() => Promise<void>)[] = [];
 		let overwrites = 0;
@@ -618,15 +619,24 @@ export class DiskMirror {
 			const actual = diskFiles.get(k);
 			diskFiles.delete(k);
 			const base = this.state.baselines[e.id];
-			if (base && base.path !== e.path && actual === undefined) {
-				// Renamed remotely while we were away: move the old file if it is still there.
+			if (base && base.path !== e.path && (actual === undefined || canonicalPath(base.path) !== k)) {
+				// Renamed remotely while we were away: move the old file if it is still there. A file
+				// already at the new path is not this note's (e.g. a note deleted there before the
+				// rename): it must be dealt with first, never taken for this note's file.
+				// (Looked up among all files on disk: another moved entry may have claimed them already.)
 				const oldK = canonicalPath(base.path);
-				const oldVp = diskFiles.get(oldK);
-				if (oldVp !== undefined) {
-					diskFiles.delete(oldK);
+				const oldVp = allFiles.get(oldK);
+				const there = allFiles.get(k);
+				const occupied = there !== undefined && this.baselineAt(k, e.id) !== undefined;
+				if (oldVp !== undefined || occupied) {
+					if (oldVp !== undefined) diskFiles.delete(oldK);
 					plan.push(async () => {
-						await this.selfRename(oldVp, vp);
-						this.state.baselines[e.id] = { ...base, path: e.path };
+						const b = this.state.baselines[e.id];
+						// Already moved (making room for another note) since this plan was made: verify instead.
+						if (!b || b.path !== base.path) return this.touch(e.id);
+						if (!(await this.clearRenameTarget(e, vp, oldVp))) return this.touch(e.id);
+						if (oldVp !== undefined && (await this.vault.exists(oldVp))) await this.selfRename(oldVp, vp);
+						this.state.baselines[e.id] = { ...b, path: e.path };
 						await this.reconcileEntry(e, vp, this.state.baselines[e.id]);
 					});
 					continue;
@@ -1373,7 +1383,10 @@ export class DiskMirror {
 		// that entry's, not this one's to delete. Forget this one; the owner's verify keeps it right.
 		const rel = this.toRel(vp);
 		const owner = rel === null ? undefined : this.entryByPath(rel);
-		if (owner && owner.id !== e.id && !owner.deleted) {
+		// Only if the owner's own file is here: an entry just renamed onto this path (its file still
+		// at the old one) must not inherit the deleted note's file.
+		const ownerBase = owner ? this.state.baselines[owner.id] : undefined;
+		if (owner && owner.id !== e.id && !owner.deleted && ownerBase && canonicalPath(ownerBase.path) === canonicalPath(rel!)) {
 			this.dropBaseline(e.id);
 			this.touch(owner.id);
 			return;
@@ -1557,7 +1570,13 @@ export class DiskMirror {
 			// Move the old file only if it is still ours: unchanged since last sync, or exactly this
 			// entry's own local edit that is still being uploaded (leaving that behind would orphan it).
 			const oldHash = await this.diskHash(oldVp, e.kind);
-			if (oldHash !== null && (oldHash === base.hash || oldHash === this.unsyncedBlob.get(id)) && !(await this.vault.exists(vp))) {
+			const ours = oldHash !== null && (oldHash === base.hash || oldHash === this.unsyncedBlob.get(id));
+			// Another file at the new path isn't this entry's: make room (or wait) rather than adopt it.
+			if (ours && canonicalPath(base.path) !== canonicalPath(e.path) && !(await this.clearRenameTarget(e, vp, oldVp))) {
+				this.touch(id);
+				return false;
+			}
+			if (ours && !(await this.vault.exists(vp))) {
 				await this.selfRename(oldVp, vp);
 			} else if (oldHash !== null) {
 				// A local edit not yet synced raced the rename. Keep it as a file of its own, under a
@@ -1591,6 +1610,66 @@ export class DiskMirror {
 			}
 		}
 		return base;
+	}
+
+	/** Another entry whose file this device last put at canonical path `k`. */
+	private baselineAt(k: string, except: string): string | undefined {
+		for (const [id, b] of Object.entries(this.state.baselines)) if (id !== except && canonicalPath(b.path) === k) return id;
+		return undefined;
+	}
+
+	/** Entries waiting in `clearRenameTarget` for another entry's file to move out of their way. */
+	private clearing = new Set<string>();
+
+	/**
+	 * A rename made elsewhere moves `e`'s file (now at `oldVp`) to `vp`, but a file is already there.
+	 * It isn't `e`'s, so make room: a deleted entry's file, unchanged since it last synced, is
+	 * removed (that delete came first); a file whose entry is itself moving away is moved first.
+	 * Anything else is kept as a local copy beside it. Returns whether `vp` is now free.
+	 */
+	private async clearRenameTarget(e: Entry, vp: string, oldVp: string | undefined): Promise<boolean> {
+		if (!(await this.vault.exists(vp))) return true;
+		const ownerId = this.baselineAt(canonicalPath(e.path), e.id);
+		const owner = ownerId === undefined ? null : this.index.get(ownerId);
+		if (owner && !owner.deleted) {
+			if (canonicalPath(owner.path) === canonicalPath(e.path)) return false; // it does live here: wait for collisions to settle
+			if (this.clearing.has(owner.id)) {
+				// The two are swapping places: step aside so the other one can move first.
+				const base = this.state.baselines[e.id];
+				if (!oldVp || !base) return false;
+				const tmp = await this.siblingPath(oldVp, "moving");
+				await this.selfRename(oldVp, tmp);
+				this.state.baselines[e.id] = { ...base, path: this.toRel(tmp)! };
+				this.scheduleStateSave();
+				this.touch(e.id);
+				return false;
+			}
+			this.clearing.add(e.id);
+			try {
+				await this.verifyFile(owner.id); // moves it to its new path
+			} finally {
+				this.clearing.delete(e.id);
+			}
+			return !(await this.vault.exists(vp));
+		}
+		const ownerBase = ownerId === undefined ? undefined : this.state.baselines[ownerId];
+		if (owner && ownerBase && (await this.diskHash(vp, owner.kind)) === ownerBase.hash) {
+			if (this.brakeEngaged) return false;
+			await this.selfRemove(vp);
+			this.dropBaseline(owner.id);
+			return true;
+		}
+		let p = this.conflictCopyPath(vp, 1);
+		for (let i = 2; await this.vault.exists(p); i++) p = this.conflictCopyPath(vp, i);
+		this.addLocalOnly(p);
+		await this.selfRename(vp, p);
+		if (ownerId !== undefined) this.dropBaseline(ownerId);
+		this.notices.emit({
+			kind: "conflict",
+			message: `"${vp}" was taken by a note renamed on another device: kept the file that was there as "${p}"`,
+			paths: [vp, p],
+		});
+		return true;
 	}
 
 	// ───────────── blobs ─────────────
