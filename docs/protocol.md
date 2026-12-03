@@ -413,12 +413,24 @@ word for itself. A space's index doc has a `Y.Map` named `keys`: `epoch → JSON
   opened the share, plus owners vouched for in the index's `owners` map (`sign_pk b64u → {by,
   sig}` over `sigInput("owner", space_id, owner)`) by a trusted owner; keys received through an
   invite are trusted directly (the invite secret authenticates them).
-- Keys a device held before commitments existed (trust on first use, up to the epoch current then).
+- A space with no commitments at all (from before they existed): the keys the device holds when it
+  first opens the space (trust on first use).
+
+A device opening a space for the first time trusts no key until the space's index has synced with
+the server. If the index then has any commitment, every key needs one; only a space with none falls
+back to trust on first use, and then only for the keys the device actually holds.
 
 Untrusted keys are used only to read, and are replaced if the host later offers a different key
 for that epoch. Owners commit new keys when they rotate, and devices commit trusted keys that lack a
-commitment. After a doc has integrated an update under epoch N, updates under older epochs are
-refused.
+commitment.
+
+Devices encrypt with the newest epoch they have ever trusted, never an older one, even if the host
+later reports an older epoch. When a device starts trusting a newer epoch, it fetches a fresh full
+`DocHeads` and remembers each doc's head. Updates and snapshots under an older epoch with a higher
+seq than that were written after the change of key, and are refused; older ones (history) load as
+usual. Within a doc, once an update under epoch N has been integrated, updates and snapshots under
+older epochs are refused too. A refused snapshot leaves the doc where it is, without resyncing,
+until the server offers it again (on reconnect or when the space's keys change).
 
 ### Recommended plugins (client-defined)
 

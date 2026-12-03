@@ -2,7 +2,7 @@
 import { SpaceKind, SpaceRole, ErrorCode, type SpaceInfo, type DocHead } from "../proto/tezca/v1/sync_pb";
 import type { HostConnection } from "./connection";
 import { b64u, bytesEqual, unwrapKey, type Identity, open as aeadOpen, seal, ad, fromUtf8, utf8 } from "./crypto";
-import { commitmentValid, makeCommitment, makeOwnerRecord, ownerRecordValid, type Commitment, type TrustState } from "./key-trust";
+import { commitmentValid, makeCommitment, makeOwnerRecord, ownerRecordValid, type Commitment, type EpochCut, type TrustState } from "./key-trust";
 import { DocSync } from "./doc-sync";
 import type { LocalStore } from "./store";
 import { Emitter, log } from "./util";
@@ -19,6 +19,8 @@ export interface SpaceContext {
 	/** Is this epoch's key verified (key-trust.ts)? */
 	keyTrusted(epoch: number): boolean;
 	currentEpoch(): number;
+	/** May a doc integrate a write under `epoch` at `seq` (SpaceSync.epochAllowed)? */
+	epochAllowed(docId: string, epoch: number, seq: bigint): "ok" | "reject" | "wait";
 	canWrite(): boolean;
 	isWriter(pk: Uint8Array): boolean;
 	allocRef(doc: DocSync): number;
@@ -105,6 +107,12 @@ export class SpaceSync implements SpaceContext {
 	}
 
 	applyInfo(info: SpaceInfo): void {
+		const was = this._info.epoch;
+		if (info.epoch < was) {
+			// A space's epoch only ever goes up: don't follow the host back to an older key.
+			log.warn(`host reports epoch ${info.epoch} for space ${this.spaceId}, below ${was}; ignoring that`);
+			info = { ...info, epoch: was };
+		}
 		this._info = info;
 		let keysChanged = false;
 		for (const k of info.keys) {
@@ -130,7 +138,19 @@ export class SpaceSync implements SpaceContext {
 
 	// ───────────── key trust (key-trust.ts) ─────────────
 
-	private trust: { epochs: Set<number>; owners: Set<string>; ceiling: number } | null = null;
+	private trust: {
+		epochs: Set<number>;
+		owners: Set<string>;
+		ceiling: number;
+		/** Newest epoch ever trusted here: never encrypt with an older one. */
+		highest: number;
+		cuts: EpochCut[];
+		/** A newer epoch became trusted; record a cut at the next full DocHeads (see recordCut). */
+		pendingCut: number | null;
+	} | null = null;
+	/** Full DocHeads lists asked for and not yet received on this connection. */
+	private headsOutstanding = 0;
+	private spaceSubscribed = false;
 	/**
 	 * This device is opening the space for the first time: it trusts no key until its index has
 	 * synced with the server, so it can see which keys are committed (see finishBootstrap).
@@ -154,22 +174,85 @@ export class SpaceSync implements SpaceContext {
 	private async loadTrust(): Promise<void> {
 		const saved = await this.store.get<TrustState>(`keytrust/${this.spaceId}`);
 		if (saved) {
-			this.trust = { epochs: new Set(saved.epochs), owners: new Set(saved.owners), ceiling: saved.ceiling ?? Math.max(-1, ...saved.epochs) };
+			this.trust = {
+				epochs: new Set(saved.epochs),
+				owners: new Set(saved.owners),
+				ceiling: saved.ceiling ?? Math.max(-1, ...saved.epochs),
+				highest: Math.max(saved.highest ?? -1, ...saved.epochs),
+				cuts: saved.cuts ?? [],
+				pendingCut: saved.pendingCut ?? null,
+			};
 			this.bootstrapping = !!saved.bootstrapping;
 			return;
 		}
 		// First time this device opens the space: trust nothing until the index has synced (the
 		// keys the host hands over now are no more trustworthy than later ones). From then on,
 		// only keys committed by the user (or a known owner).
-		this.trust = { epochs: new Set(), owners: new Set([...this.ownersInInfo(), ...(this.personal ? [this.myPk] : [])]), ceiling: -1 };
+		this.trust = {
+			epochs: new Set(),
+			owners: new Set([...this.ownersInInfo(), ...(this.personal ? [this.myPk] : [])]),
+			ceiling: -1,
+			highest: -1,
+			cuts: [],
+			pendingCut: null,
+		};
 		this.bootstrapping = true;
 	}
 
 	private async saveTrust(): Promise<void> {
-		if (!this.trust) return;
-		const rec: TrustState = { epochs: [...this.trust.epochs], owners: [...this.trust.owners], ceiling: this.trust.ceiling };
+		const t = this.trust;
+		if (!t) return;
+		const rec: TrustState = { epochs: [...t.epochs], owners: [...t.owners], ceiling: t.ceiling, highest: t.highest, cuts: t.cuts };
+		if (t.pendingCut !== null) rec.pendingCut = t.pendingCut;
 		if (this.bootstrapping) rec.bootstrapping = true;
 		await this.store.put(`keytrust/${this.spaceId}`, rec);
+	}
+
+	/** `added` epochs just became trusted. */
+	private noteTrusted(added: number[]): void {
+		const t = this.trust;
+		if (!t || !added.length) return;
+		const top = Math.max(...added);
+		t.highest = Math.max(t.highest, top);
+		// Older keys stay valid for what was written before this one arrived, not after: remember
+		// how far each doc had got (see epochAllowed).
+		if (top > Math.min(...t.epochs) && (t.pendingCut === null || top > t.pendingCut)) {
+			t.pendingCut = top;
+			this.requestHeads();
+		}
+	}
+
+	/** Ask for a fresh full DocHeads list (answered after everything the server sent before). */
+	private requestHeads(): void {
+		if (!this.spaceSubscribed || this.conn.status !== "online") return; // the next subscribe will bring one
+		this.headsOutstanding++;
+		this.conn.send({ case: "subscribeSpace", value: { spaceId: this.spaceId } });
+	}
+
+	/** Record each doc's server head as the point after which older epochs are refused. */
+	private recordCut(): void {
+		const t = this.trust;
+		if (!t || t.pendingCut === null) return;
+		const heads: Record<string, string> = {};
+		for (const [d, s] of this.heads) heads[d] = s.toString();
+		t.cuts.push({ epoch: t.pendingCut, heads });
+		t.pendingCut = null;
+		void this.saveTrust();
+		this.notifyKeysChanged(); // docs that stopped to wait for this can carry on
+	}
+
+	/**
+	 * May a doc integrate a write (update or snapshot) at `epoch` with sequence number `seq`?
+	 * Writes under an older epoch than one trusted later are history: they're accepted only up to
+	 * where the doc stood on the server when that newer epoch became trusted here ("wait" while
+	 * that isn't known yet).
+	 */
+	epochAllowed(docId: string, epoch: number, seq: bigint): "ok" | "reject" | "wait" {
+		const t = this.trust;
+		if (!t) return "ok";
+		if (t.pendingCut !== null && epoch < t.pendingCut) return "wait";
+		for (const c of t.cuts) if (epoch < c.epoch && seq > BigInt(c.heads[docId] ?? "0")) return "reject";
+		return "ok";
 	}
 
 	/**
@@ -194,6 +277,7 @@ export class SpaceSync implements SpaceContext {
 		const commits = this.index.ydoc.getMap<string>("keys");
 		const ownerRecs = this.index.ydoc.getMap<string>("owners");
 		let changed = false;
+		const added: number[] = [];
 		// Owners promoted by an owner we already trust.
 		for (let grew = true; grew; ) {
 			grew = false;
@@ -226,17 +310,22 @@ export class SpaceSync implements SpaceContext {
 			} else ok = epoch <= t.ceiling; // from before commitments (trust on first use)
 			if (ok) {
 				t.epochs.add(epoch);
+				added.push(epoch);
 				changed = true;
 			}
 		}
 		if (!changed) return;
+		this.noteTrusted(added);
 		void this.saveTrust();
 		this.commitTrustedKeys();
 		// A newly trusted key (first one, or after a rotation): send what was waiting for it.
-		if (this.slots) {
-			this.index?.retryPush();
-			for (const s of this.slots.values()) void s.loading.then((d) => d.retryPush());
-		}
+		this.retryPushes();
+	}
+
+	private retryPushes(): void {
+		if (!this.slots) return;
+		this.index?.retryPush();
+		for (const s of this.slots.values()) void s.loading.then((d) => d.retryPush());
 	}
 
 	/** Write commitments for trusted keys that don't have one yet (if we may commit keys here). */
@@ -256,13 +345,14 @@ export class SpaceSync implements SpaceContext {
 	/** This device made `key` for `epoch` (a rotation): trust and commit it. */
 	async trustOwnKey(epoch: number, key: Uint8Array): Promise<void> {
 		this.keys.set(epoch, key);
-		if (this.trust) {
+		if (this.trust && !this.trust.epochs.has(epoch)) {
 			this.trust.epochs.add(epoch);
-			this.trust.ceiling = Math.max(this.trust.ceiling, epoch);
+			this.noteTrusted([epoch]);
 			await this.saveTrust();
 		}
 		this.commitTrustedKeys();
 		this.evaluateTrust();
+		this.retryPushes();
 	}
 
 	/** Record that `owner` (b64u sign pk) was made an owner by us, so other devices trust their keys. */
@@ -290,11 +380,13 @@ export class SpaceSync implements SpaceContext {
 		if (!k) throw new Error(`no key for epoch ${epoch} in space ${this.spaceId}`);
 		return k;
 	}
-	/** The epoch to encrypt with: the newest key we trust (-1 if none yet). */
+	/**
+	 * The epoch to encrypt with: the newest key we ever trusted, never an older one (-1 if none
+	 * yet, or if the host no longer hands it over).
+	 */
 	currentEpoch(): number {
-		let best = -1;
-		for (const e of this.trust?.epochs ?? []) if (e <= this._info.epoch && e > best && this.keys.has(e)) best = e;
-		return best;
+		const top = this.trust?.highest ?? -1;
+		return this.canEncrypt(top) ? top : -1;
 	}
 	canWrite(): boolean {
 		return this._info.role === SpaceRole.OWNER || this._info.role === SpaceRole.EDITOR;
@@ -415,12 +507,16 @@ export class SpaceSync implements SpaceContext {
 
 	private onOnline() {
 		this.headsReady = false;
+		this.spaceSubscribed = true;
+		this.headsOutstanding = 1;
 		this.conn.send({ case: "subscribeSpace", value: { spaceId: this.spaceId } });
 		for (const s of this.slots.values()) void s.loading.then((d) => d.connect());
 	}
 
 	private onOffline() {
 		this.headsReady = false;
+		this.spaceSubscribed = false;
+		this.headsOutstanding = 0;
 		this.refOwners.clear();
 		for (const s of this.slots.values()) void s.loading.then((d) => d.disconnected());
 	}
@@ -440,6 +536,10 @@ export class SpaceSync implements SpaceContext {
 			const latest = h.latestSeq > h.snapshotSeq ? h.latestSeq : h.snapshotSeq;
 			this.heads.set(h.docId, latest);
 			if (latest > this.localSeq(h.docId)) this.remoteChanged.emit(h.docId);
+		}
+		if (full) {
+			this.headsOutstanding = Math.max(0, this.headsOutstanding - 1);
+			if (this.headsOutstanding === 0) this.recordCut();
 		}
 		if (full && !this.headsReady) {
 			this.headsReady = true;

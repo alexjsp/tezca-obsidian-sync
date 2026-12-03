@@ -82,3 +82,54 @@ describe("key trust on first open", () => {
 		expect(space.canEncrypt(3)).toBe(false);
 	});
 });
+
+/** A rotation to `epoch` made by this device (as SyncEngine.rotateKey does), on the mock host. */
+async function rotate(host: MockHost, space: SpaceSync, epoch: number): Promise<Uint8Array> {
+	const key = newSpaceKey();
+	const s = host.spaces.get(space.spaceId)!;
+	for (const m of s.members.values()) m.wrapped.set(epoch, wrapKey(key, m.boxPk));
+	s.epoch = epoch;
+	await space.trustOwnKey(epoch, key);
+	await space.refreshInfo();
+	return key;
+}
+
+describe("key epochs never go backwards", () => {
+	it("keeps encrypting with the newest trusted key when the host reports an older epoch", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const store = new MemoryStore();
+		const space = await openSpace(host, id, spaceId, store);
+		await eventually(() => space.canEncrypt(0), 3000, "trusted");
+		await rotate(host, space, 1);
+		expect(space.currentEpoch()).toBe(1);
+		// The host goes back to epoch 0 and stops handing over epoch 1's key.
+		const s = host.spaces.get(spaceId)!;
+		s.epoch = 0;
+		for (const m of s.members.values()) m.wrapped.delete(1);
+		await space.refreshInfo();
+		expect(space.info.epoch).toBe(1);
+		expect(space.currentEpoch()).toBe(1);
+		// After a restart this device doesn't have epoch 1's key at all: it won't write rather
+		// than fall back to epoch 0.
+		await space.stop();
+		const again = await openSpace(host, id, spaceId, store);
+		expect(again.canEncrypt(0)).toBe(true);
+		expect(again.currentEpoch()).toBe(-1);
+	});
+
+	it("after trusting a newer key, accepts older-epoch writes only up to where each doc stood", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const space = await openSpace(host, id, spaceId);
+		await eventually(() => space.canEncrypt(0) && space.index.ydoc.getMap("keys").has("0") && !space.index.hasPending, 3000, "committed");
+		const head = space.heads.get("index") ?? space.index.lastSeq;
+		expect(head).toBeGreaterThan(0n);
+		expect(space.epochAllowed("index", 0, head + 1n)).toBe("ok");
+		await rotate(host, space, 1);
+		await eventually(() => space.epochAllowed("index", 0, head + 1n) !== "wait", 3000, "cut recorded");
+		expect(space.epochAllowed("index", 0, head)).toBe("ok");
+		// (The cut may include the commitment written right after rotating, but nothing later.)
+		expect(space.epochAllowed("index", 0, head + 2n)).toBe("reject");
+		expect(space.epochAllowed("index", 1, head + 5n)).toBe("ok");
+		expect(space.epochAllowed("some-new-doc", 0, 1n)).toBe("reject");
+	});
+});

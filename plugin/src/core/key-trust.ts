@@ -70,4 +70,20 @@ export interface TrustState {
 	ceiling?: number;
 	/** Still deciding: the index hasn't synced with the server since this device first opened the space. */
 	bootstrapping?: boolean;
+	/** Newest epoch ever trusted: the device never encrypts with an older one. */
+	highest?: number;
+	/** Where each doc stood when newer epochs became trusted (writes under older epochs after that are refused). */
+	cuts?: EpochCut[];
+	/** A newer epoch became trusted and its cut isn't recorded yet. */
+	pendingCut?: number;
+}
+
+/**
+ * When `epoch` became trusted on this device, each doc's server head (seq as a decimal string;
+ * a doc that's missing had none). Updates and snapshots under an older epoch with a higher seq
+ * were written after the change of key and are refused.
+ */
+export interface EpochCut {
+	epoch: number;
+	heads: Record<string, string>;
 }

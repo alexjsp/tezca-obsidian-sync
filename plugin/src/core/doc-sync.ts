@@ -56,9 +56,19 @@ export class DocSync {
 	 */
 	private waitingForKey = false;
 
-	/** The space's keys changed: fetch again anything we stopped at for want of the right key. */
+	/**
+	 * Stopped at a snapshot it won't integrate (see handleSnapshot). Like waitingForKey, the rest
+	 * of the feed is ignored until keysChanged() or the next connect offers it again, so a refused
+	 * snapshot never turns into an endless resync.
+	 */
+	private rejectedSnapshot = false;
+
+	/**
+	 * The space's keys (or what it trusts) changed: fetch again anything we stopped at for want
+	 * of the right key, or refused.
+	 */
 	keysChanged(): void {
-		if (!this.waitingForKey || this.closed) return;
+		if ((!this.waitingForKey && !this.rejectedSnapshot) || this.closed) return;
 		this.resync("keys changed");
 	}
 	private subscribed = false;
@@ -119,7 +129,9 @@ export class DocSync {
 		if (this.closed) return;
 		for (const p of this.pending) p.ref = null;
 		this.snapshotInFlight = null;
-		this.waitingForKey = false; // the backlog comes again: try it with the keys we have now
+		// The backlog comes again: try it with the keys (and trust) we have now.
+		this.waitingForKey = false;
+		this.rejectedSnapshot = false;
 		this.subscribed = true;
 		this.phase = "syncing";
 		this.ctx.conn.send({
@@ -152,12 +164,18 @@ export class DocSync {
 
 	handleSnapshot(s: Snapshot): void {
 		if (s.baseSeq <= this.lastSeq) return; // we already have everything it covers
-		if (!this.ctx.isWriter(s.author)) {
-			log.warn(`snapshot from non-writer on ${this.key}, ignoring`);
-			return;
-		}
-		if (!verify(s.author, sigMsg.snapshot(s.spaceId, s.docId, s.baseSeq, s.epoch, s.payload), s.sig)) {
-			log.warn(`bad snapshot signature on ${this.key}`);
+		// A snapshot we won't integrate stops the doc where it is: what follows builds on it.
+		const refuse = (why: string) => {
+			log.warn(`refusing snapshot @${s.baseSeq} of ${this.key}: ${why}; this doc stays as it is until it's offered again`);
+			this.rejectedSnapshot = true;
+		};
+		if (!this.ctx.isWriter(s.author)) return refuse("not from a writer");
+		if (!verify(s.author, sigMsg.snapshot(s.spaceId, s.docId, s.baseSeq, s.epoch, s.payload), s.sig)) return refuse("bad signature");
+		if (s.epoch < this.maxEpoch) return refuse(`it uses an older key (epoch ${s.epoch} < ${this.maxEpoch})`);
+		const allowed = this.ctx.epochAllowed(this.docId, s.epoch, s.baseSeq);
+		if (allowed === "reject") return refuse(`written under epoch ${s.epoch} after a newer key took over`);
+		if (allowed === "wait") {
+			this.waitingForKey = true;
 			return;
 		}
 		try {
@@ -167,6 +185,7 @@ export class DocSync {
 			log.warn(`snapshot decrypt failed on ${this.key}`, e);
 			// The key may still be on its way (see handleUpdates): wait for it rather than resyncing.
 			if (!this.ctx.keyTrusted(s.epoch)) this.waitingForKey = true;
+			else this.rejectedSnapshot = true;
 			return;
 		}
 		this.setSeq(s.baseSeq);
@@ -177,9 +196,10 @@ export class DocSync {
 	}
 
 	handleUpdates(msg: Updates): void {
-		// Waiting for a key: nothing after the update we stopped at can be integrated, and a
-		// resync would only fetch it again. keysChanged() (or a reconnect) picks it up.
-		if (this.waitingForKey) return;
+		// Waiting for a key (or stopped at a refused snapshot): nothing after the point we stopped at
+		// can be integrated, and a resync would only fetch it again. keysChanged() (or a reconnect)
+		// picks it up.
+		if (this.waitingForKey || this.rejectedSnapshot) return;
 		let applied = false;
 		this.ydoc.transact(() => {
 			for (const u of msg.updates) {
@@ -205,6 +225,19 @@ export class DocSync {
 				if (u.epoch < this.maxEpoch) {
 					log.warn(`update ${u.seq} of ${this.key} uses an older key (epoch ${u.epoch} < ${this.maxEpoch}), skipping`);
 					continue;
+				}
+				// The same, across docs: written under an older epoch after a newer one took over.
+				const allowed = this.ctx.epochAllowed(this.docId, u.epoch, u.seq);
+				if (allowed === "reject") {
+					log.warn(`update ${u.seq} of ${this.key} was written under epoch ${u.epoch} after a newer key took over, skipping`);
+					continue;
+				}
+				if (allowed === "wait") {
+					// This device only just trusted a newer key and doesn't yet know where each doc
+					// stood then: fetch this again once it does.
+					this.setSeq(u.seq - 1n);
+					this.waitingForKey = true;
+					break;
 				}
 				try {
 					const plain = open(this.ctx.keyFor(u.epoch), u.payload, ad.update(msg.spaceId, msg.docId, u.epoch));
@@ -234,7 +267,7 @@ export class DocSync {
 		this.sinceSnapshot = { count: d.updatesSinceSnapshot, bytes: Number(d.bytesSinceSnapshot) };
 		this.lastSnapshotAt = Number(d.snapshotCreatedAt);
 		if (this.waitingForKey) return; // behind on purpose until the key arrives (see keysChanged)
-		if (d.latestSeq > this.lastSeq && this.pending.length === 0) {
+		if (d.latestSeq > this.lastSeq && this.pending.length === 0 && !this.rejectedSnapshot) {
 			// Server says there's more than we got — shouldn't happen, but recover.
 			this.resync(`syncDone latest ${d.latestSeq} > have ${this.lastSeq}`);
 			return;

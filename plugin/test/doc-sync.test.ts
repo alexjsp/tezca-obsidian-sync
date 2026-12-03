@@ -16,6 +16,8 @@ interface Fake {
 	keys: Map<number, Uint8Array>;
 	trusted: Set<number>;
 	writers: Identity[];
+	/** What the space says about writes under older epochs (SpaceSync.epochAllowed). */
+	allowed: (epoch: number, seq: bigint) => "ok" | "reject" | "wait";
 	sent: { case: string; value: unknown }[];
 	subscribes(): number;
 }
@@ -26,6 +28,7 @@ function fakeSpace(me: Identity): Fake {
 	const writers: Identity[] = [me];
 	const sent: { case: string; value: unknown }[] = [];
 	let ref = 0;
+	const f = { allowed: (_e: number, _s: bigint): "ok" | "reject" | "wait" => "ok" };
 	const ctx = {
 		spaceId: SPACE,
 		identity: me,
@@ -39,19 +42,24 @@ function fakeSpace(me: Identity): Fake {
 		hasKey: (e: number) => keys.has(e),
 		keyTrusted: (e: number) => trusted.has(e),
 		currentEpoch: () => Math.max(-1, ...trusted),
+		epochAllowed: (_d: string, e: number, s: bigint) => f.allowed(e, s),
 		canWrite: () => true,
 		isWriter: (pk: Uint8Array) => writers.some((w) => bytesEqual(w.signPk, pk)),
 		allocRef: () => ++ref,
 		noteSaved() {},
 		notePending() {},
 	} as unknown as SpaceContext;
-	return { ctx, keys, trusted, writers, sent, subscribes: () => sent.filter((m) => m.case === "subscribe").length };
+	return Object.assign(f, { ctx, keys, trusted, writers, sent, subscribes: () => sent.filter((m) => m.case === "subscribe").length });
 }
 
-/** A Yjs update setting text to `s`, as a writer would push it. */
+function text(doc: DocSync): string {
+	return [...doc.ydoc.getMap("m").keys()].sort().join("");
+}
+
+/** A Yjs update adding `text` to the doc, as a writer would push it. */
 function update(author: Identity, key: Uint8Array, epoch: number, seq: number, text: string) {
 	const d = new Y.Doc();
-	d.getText("t").insert(0, text);
+	d.getMap("m").set(text, 1);
 	const payload = seal(key, Y.encodeStateAsUpdate(d), ad.update(SPACE, DOC, epoch));
 	return { seq: BigInt(seq), epoch, author: author.signPk, payload, sig: sign(author, sigMsg.update(SPACE, DOC, epoch, payload)) };
 }
@@ -66,7 +74,7 @@ function syncDone(latest: number): SyncDone {
 
 export function snapshot(author: Identity, key: Uint8Array, epoch: number, baseSeq: number, text: string): Snapshot {
 	const d = new Y.Doc();
-	d.getText("t").insert(0, text);
+	d.getMap("m").set(text, 1);
 	const payload = seal(key, Y.encodeStateAsUpdate(d), ad.snapshot(SPACE, DOC, epoch));
 	return { spaceId: SPACE, docId: DOC, baseSeq: BigInt(baseSeq), epoch, author: author.signPk, payload, sig: sign(author, sigMsg.snapshot(SPACE, DOC, BigInt(baseSeq), epoch, payload)) } as unknown as Snapshot;
 }
@@ -102,8 +110,80 @@ describe("DocSync waiting for a key", () => {
 		doc.handleSyncDone(syncDone(3));
 		expect(doc.lastSeq).toBe(3n);
 		expect(doc.isSynced).toBe(true);
+		expect(text(doc)).toBe("abc");
 		doc.keysChanged(); // nothing to wait for any more: no further resync
 		expect(f.subscribes()).toBe(2);
+		await doc.close();
+	});
+});
+
+describe("DocSync and older keys", () => {
+	/** Epoch 1 became trusted when this doc stood at seq 2 on the server. */
+	const cutAt2 = (epoch: number, seq: bigint) => (epoch < 1 && seq > 2n ? "reject" : "ok") as "ok" | "reject";
+
+	it("loads history under an older key, but not what was written under it after the newer key took over", async () => {
+		const me = identityFromSeed(randomBytes(32));
+		const f = fakeSpace(me);
+		const k0 = newSpaceKey();
+		const k1 = newSpaceKey();
+		f.keys.set(0, k0).set(1, k1);
+		f.trusted.add(0).add(1);
+		f.allowed = cutAt2;
+		const doc = new DocSync(f.ctx, DOC);
+		doc.connect();
+		doc.handleUpdates(updates(update(me, k0, 0, 1, "a"), update(me, k0, 0, 2, "b"), update(me, k0, 0, 3, "x"), update(me, k1, 1, 4, "c")));
+		doc.handleSyncDone(syncDone(4));
+		expect(text(doc)).toBe("abc");
+		expect(doc.lastSeq).toBe(4n);
+		expect(doc.isSynced).toBe(true);
+		await doc.close();
+	});
+
+	it("refuses a snapshot under an older key written after the newer key took over, without resyncing over and over", async () => {
+		const me = identityFromSeed(randomBytes(32));
+		const f = fakeSpace(me);
+		const k0 = newSpaceKey();
+		const k1 = newSpaceKey();
+		f.keys.set(0, k0).set(1, k1);
+		f.trusted.add(0).add(1);
+		f.allowed = cutAt2;
+		const doc = new DocSync(f.ctx, DOC);
+		doc.connect();
+		doc.handleUpdates(updates(update(me, k0, 0, 1, "a")));
+		doc.handleSyncDone(syncDone(1));
+		doc.handleSnapshot(snapshot(me, k0, 0, 5, "x"));
+		doc.handleUpdates(updates(update(me, k1, 1, 6, "c")));
+		doc.handleSyncDone(syncDone(6));
+		expect(text(doc)).toBe("a");
+		expect(doc.lastSeq).toBe(1n);
+		expect(f.subscribes()).toBe(1);
+		// A snapshot from before the change of key is fine.
+		doc.connect();
+		doc.handleSnapshot(snapshot(me, k0, 0, 2, "b"));
+		expect(text(doc)).toBe("ab");
+		expect(doc.lastSeq).toBe(2n);
+		await doc.close();
+	});
+
+	it("waits (without resyncing) while the space hasn't yet recorded where docs stood", async () => {
+		const me = identityFromSeed(randomBytes(32));
+		const f = fakeSpace(me);
+		const k0 = newSpaceKey();
+		f.keys.set(0, k0);
+		f.trusted.add(0).add(1);
+		f.allowed = (e) => (e < 1 ? "wait" : "ok");
+		const doc = new DocSync(f.ctx, DOC);
+		doc.connect();
+		doc.handleUpdates(updates(update(me, k0, 0, 1, "a")));
+		doc.handleSyncDone(syncDone(1));
+		expect(doc.lastSeq).toBe(0n);
+		expect(f.subscribes()).toBe(1);
+		f.allowed = () => "ok";
+		doc.keysChanged();
+		expect(f.subscribes()).toBe(2);
+		doc.handleUpdates(updates(update(me, k0, 0, 1, "a")));
+		doc.handleSyncDone(syncDone(1));
+		expect(text(doc)).toBe("a");
 		await doc.close();
 	});
 });

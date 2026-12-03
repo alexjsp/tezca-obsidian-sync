@@ -635,7 +635,10 @@ export class SyncEngine {
 		if (!prev || prev.bootstrapping) {
 			const owners = (l.infos.get(res.space_id)?.members ?? []).filter((m) => m.role === SpaceRole.OWNER).map((m) => b64u(m.signPk));
 			const epochs = [...new Set([...(prev?.epochs ?? []), ...keys.map((k) => k.epoch)])];
-			const rec: TrustState = { epochs, owners: [...new Set([...(prev?.owners ?? []), ...owners])], ceiling: Math.max(...keys.map((k) => k.epoch)) };
+			const top = Math.max(...epochs);
+			const rec: TrustState = { epochs, owners: [...new Set([...(prev?.owners ?? []), ...owners])], ceiling: Math.max(...keys.map((k) => k.epoch)), highest: top };
+			// Older epochs' writes are history: accept them only up to where the docs stand now.
+			if (top > Math.min(...epochs)) rec.pendingCut = top;
 			await this.opts.store.put(`keytrust/${res.space_id}`, rec);
 		}
 		if (this.mounts?.get(res.space_id)) return this.mounts.get(res.space_id)!.path; // already mounted
