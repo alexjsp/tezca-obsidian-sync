@@ -348,6 +348,9 @@ Details:
 - Re-redeeming by the original redeemer works (even after expiry) only while they're still a
   member; after they leave or are removed the link answers 410, so it can't undo a removal.
 - Rotating the key revokes pending invites (their keys stop at the old epoch).
+- An invite works only while its creator is an owner of the space: demoting, removing or
+  leaving revokes the unredeemed invites they created, and a redeem of one whose creator is no
+  longer an owner answers 410.
 - Key sets that don't match current state (invite epochs, rotation members) are 409; malformed
   ones (duplicates, empty or > 256-byte wrapped keys, a `PUT keys` epoch above current) are 400.
 

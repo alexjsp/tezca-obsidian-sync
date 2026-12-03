@@ -70,6 +70,17 @@ func spaceEpoch(tx *sql.Tx, space string) (uint32, error) {
 	return e, err
 }
 
+// revokeInvitesBy revokes the unredeemed invites to space that by created and drops their
+// keys: an invite is only as good as its creator's ownership.
+func revokeInvitesBy(tx *sql.Tx, space string, by []byte) error {
+	if _, err := tx.Exec(`DELETE FROM share_invite_keys WHERE token IN
+		(SELECT token FROM share_invites WHERE space_id = ? AND created_by = ? AND redeemed_by IS NULL AND revoked = 0)`, space, by); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`UPDATE share_invites SET revoked = 1 WHERE space_id = ? AND created_by = ? AND redeemed_by IS NULL AND revoked = 0`, space, by)
+	return err
+}
+
 func ownerCount(tx *sql.Tx, space string) (int, error) {
 	var n int
 	err := tx.QueryRow(`SELECT COUNT(*) FROM members WHERE space_id = ? AND role = ?`, space, SpaceOwner).Scan(&n)
@@ -160,7 +171,8 @@ func (s *Store) RevokeShareInvite(ctx context.Context, space string, owner []byt
 // RedeemShareInvite consumes an invite for signPk and adds them to the space (an existing
 // member keeps the higher role). Re-redeeming with the same key returns the same answer while
 // the redeemer is still a member. Errors: ErrNotFound (unknown), ErrRedeemed (another key),
-// ErrExpired (expired, revoked, or the redeemer has since been removed). joined reports whether
+// ErrExpired (expired, revoked, its creator no longer owns the space, or the redeemer has since
+// been removed). joined reports whether
 // this call changed the space's membership.
 //
 // With a non-nil guestBoxPk (M4), a caller who isn't a host user yet is registered as a GUEST
@@ -178,8 +190,8 @@ func (s *Store) RedeemShareInvite(ctx context.Context, token string, signPk, gue
 		}
 		var inv ShareInvite
 		var revoked bool
-		err := tx.QueryRow(`SELECT space_id, role, expires_at, revoked, redeemed_by FROM share_invites WHERE token = ?`, token).
-			Scan(&inv.SpaceID, &inv.Role, &inv.ExpiresAt, &revoked, &inv.RedeemedBy)
+		err := tx.QueryRow(`SELECT space_id, role, created_by, expires_at, revoked, redeemed_by FROM share_invites WHERE token = ?`, token).
+			Scan(&inv.SpaceID, &inv.Role, &inv.CreatedBy, &inv.ExpiresAt, &revoked, &inv.RedeemedBy)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -201,6 +213,13 @@ func (s *Store) RedeemShareInvite(ctx context.Context, token string, signPk, gue
 		case revoked || now >= inv.ExpiresAt:
 			return ErrExpired
 		default:
+			// Its creator must still own the space. (Their invites are revoked when they stop
+			// owning it; this also covers invites left from before that.)
+			if creatorRole, ok, err := memberRole(tx, space, inv.CreatedBy); err != nil {
+				return err
+			} else if !ok || creatorRole != SpaceOwner {
+				return ErrExpired
+			}
 			switch {
 			case !isMember:
 				role = inv.Role
@@ -275,7 +294,7 @@ func (s *Store) PutMemberKeys(ctx context.Context, space string, signPk []byte, 
 }
 
 // SetMemberRole changes target's role (owner only). Target not a member → ErrNotFound;
-// demoting the last owner → ErrLastOwner.
+// demoting the last owner → ErrLastOwner. Demoting an owner revokes their unredeemed invites.
 func (s *Store) SetMemberRole(ctx context.Context, space string, owner, target []byte, role int) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		if err := requireOwner(tx, space, owner); err != nil {
@@ -300,13 +319,18 @@ func (s *Store) SetMemberRole(ctx context.Context, space string, owner, target [
 				return ErrLastOwner
 			}
 		}
-		_, err = tx.Exec(`UPDATE members SET role = ? WHERE space_id = ? AND sign_pk = ?`, role, space, target)
-		return err
+		if _, err := tx.Exec(`UPDATE members SET role = ? WHERE space_id = ? AND sign_pk = ?`, role, space, target); err != nil {
+			return err
+		}
+		if cur == SpaceOwner {
+			return revokeInvitesBy(tx, space, target)
+		}
+		return nil
 	})
 }
 
-// RemoveMember removes target from space with their wrapped keys. actor must be an owner or
-// target itself (ErrForbidden otherwise). Target not a member → ErrNotFound; removing the last
+// RemoveMember removes target from space with their wrapped keys and the unredeemed invites
+// they created. actor must be an owner or target itself (ErrForbidden otherwise). Target not a member → ErrNotFound; removing the last
 // owner → ErrLastOwner.
 func (s *Store) RemoveMember(ctx context.Context, space string, actor, target []byte) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
@@ -337,8 +361,10 @@ func (s *Store) RemoveMember(ctx context.Context, space string, actor, target []
 		if _, err := tx.Exec(`DELETE FROM members WHERE space_id = ? AND sign_pk = ?`, space, target); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`DELETE FROM space_keys WHERE space_id = ? AND sign_pk = ?`, space, target)
-		return err
+		if _, err := tx.Exec(`DELETE FROM space_keys WHERE space_id = ? AND sign_pk = ?`, space, target); err != nil {
+			return err
+		}
+		return revokeInvitesBy(tx, space, target)
 	})
 }
 
