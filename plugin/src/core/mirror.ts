@@ -225,6 +225,7 @@ export class DiskMirror {
 	async start(): Promise<void> {
 		const st = await this.space.store.get<MirrorState>(this.stateKey);
 		if (st) this.state = st;
+		this.indexBaselines();
 		this.localOnly = new Set(this.state.localOnly);
 		this.index = new IndexModel(this.space.index.ydoc);
 		this.offs.push(
@@ -324,13 +325,13 @@ export class DiskMirror {
 	private async setBaseline(id: string, rel: string, text: string) {
 		const hash = fingerprint(text);
 		const prev = this.state.baselines[id];
-		this.state.baselines[id] = { path: rel, hash, seq: this.space.localSeq(id).toString() };
+		this.putBaseline(id, { path: rel, hash, seq: this.space.localSeq(id).toString() });
 		this.scheduleStateSave();
 		if (prev?.hash !== hash) await this.space.store.put(`basetext/${this.space.spaceId}/${id}`, text);
 	}
 
 	private setBlobBaseline(id: string, rel: string, hash: string) {
-		this.state.baselines[id] = { path: rel, hash };
+		this.putBaseline(id, { path: rel, hash });
 		this.scheduleStateSave();
 	}
 
@@ -360,9 +361,46 @@ export class DiskMirror {
 		return normalizeEol(t);
 	}
 
+	/** Canonical path → ids with a baseline there (kept in step by `putBaseline`/`dropBaseline`). */
+	private basePaths = new Map<string, Set<string>>();
+
+	private indexBaselines() {
+		this.basePaths.clear();
+		for (const [id, b] of Object.entries(this.state.baselines)) this.indexBase(id, b.path);
+	}
+
+	private indexBase(id: string, path: string) {
+		const k = canonicalPath(path);
+		let s = this.basePaths.get(k);
+		if (!s) this.basePaths.set(k, (s = new Set()));
+		s.add(id);
+	}
+
+	private unindexBase(id: string, path: string) {
+		const k = canonicalPath(path);
+		const s = this.basePaths.get(k);
+		if (!s) return;
+		s.delete(id);
+		if (!s.size) this.basePaths.delete(k);
+	}
+
+	private putBaseline(id: string, b: Baseline) {
+		const prev = this.state.baselines[id];
+		if (prev) this.unindexBase(id, prev.path);
+		this.state.baselines[id] = b;
+		this.indexBase(id, b.path);
+	}
+
+	/** Ids whose baseline (the file this device last put on disk for them) is at canonical path `k`. */
+	private baselinesAt(k: string): string[] {
+		const s = this.basePaths.get(k);
+		return s ? [...s] : [];
+	}
+
 	private dropBaseline(id: string) {
 		this.boundSaves.delete(id);
 		if (!(id in this.state.baselines)) return;
+		this.unindexBase(id, this.state.baselines[id].path);
 		delete this.state.baselines[id];
 		this.scheduleStateSave();
 		void this.space.store.delete(`basetext/${this.space.spaceId}/${id}`);
@@ -396,13 +434,11 @@ export class DiskMirror {
 	 * can differ from what is actually on disk; falls back to the index.
 	 */
 	private entryByPath(rel: string): Entry | undefined {
-		const k = canonicalPath(rel);
-		for (const [id, b] of Object.entries(this.state.baselines)) {
-			if (canonicalPath(b.path) !== k) continue;
+		for (const id of this.baselinesAt(canonicalPath(rel))) {
 			const e = this.index.get(id);
 			if (e && !e.deleted) return e;
 		}
-		return this.index.resolvePaths().byPath.get(k);
+		return this.index.ownerOf(rel);
 	}
 
 	// ───────────── local safety copies ─────────────
@@ -637,7 +673,7 @@ export class DiskMirror {
 						if (!b || b.path !== base.path) return this.touch(e.id);
 						if (!(await this.clearRenameTarget(e, vp, oldVp))) return this.touch(e.id);
 						if (oldVp !== undefined && (await this.vault.exists(oldVp))) await this.selfRename(oldVp, vp);
-						this.state.baselines[e.id] = { ...b, path: e.path };
+						this.putBaseline(e.id, { ...b, path: e.path });
 						await this.reconcileEntry(e, vp, this.state.baselines[e.id]);
 					});
 					continue;
@@ -767,7 +803,7 @@ export class DiskMirror {
 			missing.splice(missing.indexOf(match), 1);
 			await this.ensureFolderEntries(rel);
 			this.index.setPath(match.id, rel, LOCAL_ORIGIN);
-			this.state.baselines[match.id] = { ...this.state.baselines[match.id], path: rel };
+			this.putBaseline(match.id, { ...this.state.baselines[match.id], path: rel });
 			moved = true;
 			log.info(`${match.path} was moved to ${rel} while sync wasn't running`);
 		}
@@ -1145,14 +1181,15 @@ export class DiskMirror {
 	/** Apply deterministic renames for live entries sharing a path, and re-verify them. */
 	private applyCollisionRenames(): void {
 		const contested = new Map<string, string>();
-		for (const r of this.index.resolvePaths().renames) contested.set(r.id, canonicalPath(this.index.get(r.id)?.path ?? ""));
+		if (this.index.hasCollisions())
+			for (const r of this.index.resolvePaths().renames) contested.set(r.id, canonicalPath(this.index.get(r.id)?.path ?? ""));
 		for (const r of this.resolveCollisions()) {
 			const k = contested.get(r.id) ?? "";
 			this.touch(r.id);
 			// The winner of the contested path must be re-verified too: the loser's file may be the
 			// one on disk there and is about to move away.
-			for (const e of this.index.live()) if (e.id !== r.id && canonicalPath(e.path) === k) this.touch(e.id);
-			for (const [id, b] of Object.entries(this.state.baselines)) if (id !== r.id && canonicalPath(b.path) === k) this.touch(id);
+			for (const e of this.index.liveAt(k)) if (e.id !== r.id) this.touch(e.id);
+			for (const id of this.baselinesAt(k)) if (id !== r.id) this.touch(id);
 		}
 	}
 
@@ -1171,6 +1208,7 @@ export class DiskMirror {
 	private resolveCollisions(): { id: string; path: string }[] {
 		this.repairRenamedConfig();
 		const done: { id: string; path: string }[] = [];
+		if (!this.index.hasCollisions()) return done;
 		for (const r of this.index.resolvePaths().renames) {
 			let e = this.index.get(r.id);
 			if (e && e.kind === "blob" && this.isConfigPath(e.path) && e.blob) {
@@ -1196,13 +1234,14 @@ export class DiskMirror {
 
 	/** Undo "name (id).ext" renames of settings files (0.3.x renamed colliding ones). */
 	private repairRenamedConfig(): void {
-		for (const e of this.index.live()) {
+		if (!this.opts.config) return;
+		for (const e of this.index.suffixedEntries()) {
 			if (e.kind === "folder" || !this.isConfigPath(e.path)) continue;
 			const m = /^(.*) \(([A-Za-z0-9_-]{6})\)(\.[^./]*)?$/.exec(e.path);
 			if (!m || m[2] !== e.id.slice(0, 6)) continue;
 			const original = m[1] + (m[3] ?? "");
 			if (conflictPath(original, e.id) !== e.path) continue;
-			const there = this.index.live().filter((o) => o.id !== e.id && canonicalPath(o.path) === canonicalPath(original));
+			const there = this.index.liveAt(original).filter((o) => o.id !== e.id);
 			// Only a copy with content counts: an entry whose first upload never finished is an empty
 			// placeholder, and must not win over the real file.
 			const real = there.filter((o) => o.kind !== "blob" || o.blob);
@@ -1217,9 +1256,7 @@ export class DiskMirror {
 
 	/** A deleted entry we last materialized at `rel` (its remote delete not yet applied here). */
 	private tombstonedAt(rel: string): Entry | undefined {
-		const k = canonicalPath(rel);
-		for (const [id, b] of Object.entries(this.state.baselines)) {
-			if (canonicalPath(b.path) !== k) continue;
+		for (const id of this.baselinesAt(canonicalPath(rel))) {
 			const e = this.index.get(id);
 			if (e?.deleted) return e;
 		}
@@ -1236,11 +1273,9 @@ export class DiskMirror {
 	/** Ensure folder entries exist for every ancestor of `rel`. */
 	private async ensureFolderEntries(rel: string) {
 		const parts = rel.split("/");
-		const live = this.index.resolvePaths().byPath;
 		for (let i = 1; i < parts.length; i++) {
 			const dir = parts.slice(0, i).join("/");
-			const cur = live.get(canonicalPath(dir));
-			if (cur) continue;
+			if (this.index.ownerOf(dir)) continue;
 			const tomb = this.index.all().find((e) => e.deleted && e.kind === "folder" && canonicalPath(e.path) === canonicalPath(dir));
 			if (tomb) this.index.revive(tomb.id, dir, LOCAL_ORIGIN);
 			else this.index.create(randomId(), dir, "folder", LOCAL_ORIGIN);
@@ -1292,7 +1327,7 @@ export class DiskMirror {
 		this.index.ydoc.transact(() => {
 			this.index.setPath(e.id, newRel, LOCAL_ORIGIN);
 			const b = this.state.baselines[e.id];
-			if (b) this.state.baselines[e.id] = { ...b, path: newRel };
+			if (b) this.putBaseline(e.id, { ...b, path: newRel });
 			if (kind === "folder" || e.kind === "folder") {
 				const prefix = canonicalPath(oldRel!) + "/";
 				for (const c of this.index.live()) {
@@ -1301,7 +1336,7 @@ export class DiskMirror {
 					this.index.setPath(c.id, moved, LOCAL_ORIGIN);
 					movedIds.push(c.id);
 					const cb = this.state.baselines[c.id];
-					if (cb) this.state.baselines[c.id] = { ...cb, path: moved };
+					if (cb) this.putBaseline(c.id, { ...cb, path: moved });
 				}
 			}
 		}, LOCAL_ORIGIN);
@@ -1566,8 +1601,7 @@ export class DiskMirror {
 	private async locate(e: Entry): Promise<Baseline | undefined | false> {
 		const id = e.id;
 		if (!this.inScope(this.toVault(e.path), "file")) return false;
-		const { byPath } = this.index.resolvePaths();
-		if (byPath.get(canonicalPath(e.path))?.id !== id) return false;
+		if (this.index.ownerOf(e.path)?.id !== id) return false;
 		const vp = this.toVault(e.path);
 		let base = this.state.baselines[id];
 		// Follow a rename made elsewhere.
@@ -1613,7 +1647,7 @@ export class DiskMirror {
 				});
 			}
 			base = { ...base, path: e.path };
-			this.state.baselines[id] = base;
+			this.putBaseline(id, base);
 			this.scheduleStateSave();
 			if (movedOld && inCrdt !== null) {
 				// The moved file holds text the CRDT already has: it's the new common ancestor.
@@ -1622,8 +1656,8 @@ export class DiskMirror {
 			}
 		}
 		// Another tracked file still sits at this path (e.g. a collision loser not yet moved away).
-		for (const [other, b] of Object.entries(this.state.baselines)) {
-			if (other === id || canonicalPath(b.path) !== canonicalPath(e.path)) continue;
+		for (const other of this.baselinesAt(canonicalPath(e.path))) {
+			if (other === id) continue;
 			const oe = this.index.get(other);
 			if (oe && !oe.deleted && canonicalPath(oe.path) !== canonicalPath(e.path)) {
 				await this.verifyFile(other); // moves it to its new path
@@ -1652,8 +1686,7 @@ export class DiskMirror {
 
 	/** Another entry whose file this device last put at canonical path `k`. */
 	private baselineAt(k: string, except: string): string | undefined {
-		for (const [id, b] of Object.entries(this.state.baselines)) if (id !== except && canonicalPath(b.path) === k) return id;
-		return undefined;
+		return this.baselinesAt(k).find((id) => id !== except);
 	}
 
 	/** Entries waiting in `clearRenameTarget` for another entry's file to move out of their way. */
@@ -1677,7 +1710,7 @@ export class DiskMirror {
 				if (!oldVp || !base) return false;
 				const tmp = await this.siblingPath(oldVp, "moving");
 				await this.selfRename(oldVp, tmp);
-				this.state.baselines[e.id] = { ...base, path: this.toRel(tmp)! };
+				this.putBaseline(e.id, { ...base, path: this.toRel(tmp)! });
 				this.scheduleStateSave();
 				this.touch(e.id);
 				return false;

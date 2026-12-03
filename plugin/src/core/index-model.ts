@@ -21,6 +21,9 @@ export interface Entry {
 	prev?: BlobRef[];
 }
 
+/** A name with a collision-rename suffix: "name (abcdef)" or "name (abcdef).ext". */
+const SUFFIXED = / \([A-Za-z0-9_-]{6}\)(\.[^./]*)?$/;
+
 export function canonicalPath(p: string): string {
 	return p.normalize("NFC").toLowerCase();
 }
@@ -28,8 +31,99 @@ export function canonicalPath(p: string): string {
 export class IndexModel {
 	readonly files: Y.Map<Y.Map<unknown>>;
 
+	/**
+	 * Lookup tables kept in step with the doc (built on first use, then updated per changed entry),
+	 * so path lookups don't scan every entry: that made a first sync of thousands of notes quadratic.
+	 */
+	private cache: {
+		/** canonical path → ids of live entries there */
+		at: Map<string, Set<string>>;
+		/** id → canonical path it is listed under in `at` */
+		keyOf: Map<string, string>;
+		/** paths with more than one live entry */
+		multi: Set<string>;
+		/** live entries named like "name (abcdef).ext" (a collision rename) */
+		suffixed: Set<string>;
+	} | null = null;
+	private resolved: ReturnType<IndexModel["computePaths"]> | null = null;
+
 	constructor(readonly ydoc: Y.Doc) {
 		this.files = ydoc.getMap("files");
+		this.files.observeDeep((events) => {
+			this.resolved = null;
+			if (!this.cache) return;
+			const ids = new Set<string>();
+			for (const ev of events) {
+				if (ev.target === this.files) for (const id of ev.changes.keys.keys()) ids.add(id);
+				else if (ev.path.length) ids.add(String(ev.path[0]));
+			}
+			for (const id of ids) this.recache(id);
+		});
+	}
+
+	/** Inside a transaction the observer hasn't run yet: lookups must not trust the cache. */
+	private get inTransaction(): boolean {
+		return (this.ydoc as unknown as { _transaction: unknown })._transaction !== null;
+	}
+
+	private tables() {
+		if (this.cache) return this.cache;
+		this.cache = { at: new Map(), keyOf: new Map(), multi: new Set(), suffixed: new Set() };
+		this.files.forEach((_, id) => this.recache(id));
+		return this.cache;
+	}
+
+	private recache(id: string) {
+		const c = this.cache!;
+		const old = c.keyOf.get(id);
+		if (old !== undefined) {
+			const s = c.at.get(old)!;
+			s.delete(id);
+			if (s.size < 2) c.multi.delete(old);
+			if (!s.size) c.at.delete(old);
+			c.keyOf.delete(id);
+		}
+		c.suffixed.delete(id);
+		const e = this.get(id);
+		if (!e || e.deleted) return;
+		const k = canonicalPath(e.path);
+		let s = c.at.get(k);
+		if (!s) c.at.set(k, (s = new Set()));
+		s.add(id);
+		if (s.size > 1) c.multi.add(k);
+		c.keyOf.set(id, k);
+		if (SUFFIXED.test(e.path)) c.suffixed.add(id);
+	}
+
+	/** Live entries whose path is `path` (case/normalisation-insensitively). */
+	liveAt(path: string): Entry[] {
+		if (this.inTransaction) return this.live().filter((e) => canonicalPath(e.path) === canonicalPath(path));
+		const ids = this.tables().at.get(canonicalPath(path));
+		return ids ? [...ids].map((id) => this.get(id)!).filter((e) => e && !e.deleted) : [];
+	}
+
+	/** Do two live entries (other than duplicate folders) share a path? */
+	hasCollisions(): boolean {
+		if (this.inTransaction) return this.computePaths().renames.length > 0;
+		const c = this.tables();
+		for (const k of c.multi) if ([...c.at.get(k)!].some((id) => this.get(id)?.kind !== "folder")) return true;
+		return false;
+	}
+
+	/** Live entries with a collision-rename suffix in their name ("name (abcdef).ext"). */
+	suffixedEntries(): Entry[] {
+		if (this.inTransaction) return this.live().filter((e) => SUFFIXED.test(e.path));
+		return [...this.tables().suffixed].map((id) => this.get(id)).filter((e): e is Entry => !!e && !e.deleted);
+	}
+
+	/** The live entry `resolvePaths` puts at `path`, without resolving every path. */
+	ownerOf(path: string): Entry | undefined {
+		if (this.inTransaction || this.hasCollisions()) return this.resolvePaths().byPath.get(canonicalPath(path));
+		const ids = this.tables().at.get(canonicalPath(path));
+		if (!ids) return undefined;
+		let win: string | undefined;
+		for (const id of ids) if (win === undefined || id < win) win = id;
+		return win === undefined ? undefined : (this.get(win) ?? undefined);
 	}
 
 	get(id: string): Entry | null {
@@ -113,6 +207,12 @@ export class IndexModel {
 	 * others get a deterministic new path, which every client computes identically.
 	 */
 	resolvePaths(): { byPath: Map<string, Entry>; renames: { id: string; path: string }[] } {
+		// Cached until the index changes; callers must not modify the result.
+		if (this.inTransaction) return this.computePaths();
+		return (this.resolved ??= this.computePaths());
+	}
+
+	private computePaths(): { byPath: Map<string, Entry>; renames: { id: string; path: string }[] } {
 		const byPath = new Map<string, Entry>();
 		const losers: Entry[] = [];
 		const live = this.live().sort((a, b) => (a.id < b.id ? -1 : 1));
