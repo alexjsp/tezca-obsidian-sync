@@ -3,6 +3,11 @@ import diff from "fast-diff";
 import DiffMatchPatch from "diff-match-patch";
 import type * as Y from "yjs";
 
+/** Line endings as CodeMirror (and the CRDT) hold them: "\r\n" and lone "\r" become "\n". */
+export function normalizeEol(s: string): string {
+	return s.includes("\r") ? s.replace(/\r\n?/g, "\n") : s;
+}
+
 /** Mutate `ytext` so its content becomes `next`, using minimal insert/delete ops. */
 export function applyTextDiff(ytext: Y.Text, next: string, origin?: unknown): boolean {
 	const cur = ytext.toString();

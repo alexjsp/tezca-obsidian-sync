@@ -7,7 +7,8 @@ import { remoteCursors, type CursorUser } from "./remote-cursors";
 import { safeAvatar, safeColor, safeName } from "../core/presence";
 import type { DocSync } from "../core/doc-sync";
 import type { SpaceSync } from "../core/space";
-import { textOf } from "../core/mirror";
+import { LOCAL_ORIGIN, textOf } from "../core/mirror";
+import { applyTextDiff, normalizeEol } from "../core/text-diff";
 import type { SyncEngine } from "../core/engine";
 import { log, sleep } from "../core/util";
 
@@ -161,6 +162,9 @@ export class EditorBindings {
 				return this.dropPlaceholder(view, placeholder);
 			}
 			// No awaits from here on: bind against exactly the text just checked.
+			// The editor only ever holds "\n"; a doc holding "\r\n" (imported by an older version) would
+			// put every position after the first line break out of step. Normalise the doc first.
+			if (ytext.toString().includes("\r")) applyTextDiff(ytext, normalizeEol(ytext.toString()), LOCAL_ORIGIN);
 			const current = view.state.doc.toString();
 			const target = ytext.toString();
 			if (current !== target) {
@@ -259,9 +263,4 @@ function minimalChange(a: string, b: string) {
 		endB--;
 	}
 	return { from: start, to: endA, insert: b.slice(start, endB) };
-}
-
-/** CodeMirror documents always use "\n"; compare file text the way the editor would hold it. */
-function normalizeEol(s: string): string {
-	return s.includes("\r") ? s.replace(/\r\n?/g, "\n") : s;
 }

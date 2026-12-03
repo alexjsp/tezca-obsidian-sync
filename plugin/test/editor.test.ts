@@ -139,3 +139,75 @@ describe("editor bindings", () => {
 		expect(view.state.doc.toString()).toBe("typed early");
 	});
 });
+
+describe("notes with Windows (CRLF) line breaks", () => {
+	const docText = async (c: Client, p: string) => {
+		const docId = c.engine.mirror!.docIdFor(p)!;
+		const doc = await c.engine.space!.acquireSynced(docId, 3000);
+		try {
+			return textOf(doc).toString();
+		} finally {
+			c.engine.space!.release(docId);
+		}
+	};
+
+	it("typing lands where it was typed, and the file keeps its line breaks", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const vault = new MemoryVault();
+		vault.files.set("a.md", "l1\r\nl2\r\nl3\r\nEND");
+		const a = await startClient(host, id, spaceId, "A", vault);
+		clients.push(a);
+		// The CRDT holds "\n" only, like the editor.
+		expect(await docText(a, "a.md")).toBe("l1\nl2\nl3\nEND");
+		const { mgr } = boundedBindings(a.engine);
+		const view = openView(mgr, "a.md", "l1\nl2\nl3\nEND");
+		await eventually(() => mgr.isBound("a.md"), 5000, "bound");
+		view.dispatch({ changes: { from: view.state.doc.length, insert: "!" } });
+		expect(await docText(a, "a.md")).toBe("l1\nl2\nl3\nEND!");
+		// Sync rewriting the file (here: after the editor closes) keeps its "\r\n" line breaks.
+		mgr.unbindAll();
+		await eventually(() => vault.files.get("a.md") === "l1\r\nl2\r\nl3\r\nEND!", 8000, "file written back");
+	});
+
+	it("a doc that already holds CRLF (from an older version) is normalised before the editor binds", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const vault = new MemoryVault();
+		vault.files.set("a.md", "l1\nl2\nEND");
+		const a = await startClient(host, id, spaceId, "A", vault);
+		clients.push(a);
+		const docId = a.engine.mirror!.docIdFor("a.md")!;
+		const doc = await a.engine.space!.acquireSynced(docId, 3000);
+		try {
+			// What 0.4.x imported from a CRLF file.
+			const t = textOf(doc);
+			t.doc!.transact(() => {
+				t.delete(0, t.length);
+				t.insert(0, "l1\r\nl2\r\nEND");
+			});
+			vault.files.set("a.md", "l1\r\nl2\r\nEND");
+			const { mgr } = boundedBindings(a.engine);
+			const view = openView(mgr, "a.md", "l1\nl2\nEND");
+			await eventually(() => mgr.isBound("a.md"), 5000, "bound");
+			view.dispatch({ changes: { from: view.state.doc.length, insert: "!" } });
+			expect(t.toString()).toBe("l1\nl2\nEND!");
+		} finally {
+			a.engine.space!.release(docId);
+		}
+	});
+
+	it("a remote edit to a CRLF note keeps the file's line breaks", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const va = new MemoryVault();
+		va.files.set("a.md", "one\r\ntwo\r\n");
+		const a = await startClient(host, id, spaceId, "A", va);
+		clients.push(a);
+		const b = await startClient(host, id, spaceId, "B", new MemoryVault());
+		clients.push(b);
+		await eventually(() => b.vault.files.get("a.md") === "one\ntwo\n", 8000, "B has the note");
+		await b.vault.userWrite("a.md", "one\ntwo\nthree\n");
+		await eventually(() => va.files.get("a.md") === "one\r\ntwo\r\nthree\r\n", 8000, "A has the edit, CRLF kept");
+		await va.userWrite("a.md", "zero\r\none\r\ntwo\r\nthree\r\n");
+		await eventually(() => b.vault.files.get("a.md") === "zero\none\ntwo\nthree\n", 8000, "B has A's edit");
+		expect(await docText(a, "a.md")).toBe("zero\none\ntwo\nthree\n");
+	});
+});

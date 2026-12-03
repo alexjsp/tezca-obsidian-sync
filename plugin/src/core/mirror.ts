@@ -7,7 +7,7 @@ import { REMOTE_ORIGIN, type DocSync } from "./doc-sync";
 import { IndexModel, canonicalPath, conflictPath, type Entry } from "./index-model";
 import { INDEX_DOC, type SpaceSync } from "./space";
 import { applyCanvas, canvasText, sameCanvas } from "./canvas";
-import { applyTextDiff, retained, threeWayMerge } from "./text-diff";
+import { applyTextDiff, normalizeEol, retained, threeWayMerge } from "./text-diff";
 import { BACKUP_MAX_AGE_MS, type VaultAdapter, type VaultEvent } from "./vault";
 import { Emitter, log, Semaphore } from "./util";
 
@@ -85,12 +85,15 @@ export interface ContentModel {
 	merge(doc: DocSync, base: string, disk: string): boolean;
 }
 
+// Notes are held in the CRDT with "\n" line breaks only, as the editor holds them (a "\r\n" in the
+// Y.Text puts every editor position after it out of step). Docs written by older versions may still
+// hold "\r": reads normalise, and any write replaces them.
 const MARKDOWN: ContentModel = {
-	read: (doc) => textOf(doc).toString(),
-	write: (doc, next) => void applyTextDiff(textOf(doc), next, LOCAL_ORIGIN),
-	same: (a, b) => a === b,
+	read: (doc) => normalizeEol(textOf(doc).toString()),
+	write: (doc, next) => void applyTextDiff(textOf(doc), normalizeEol(next), LOCAL_ORIGIN),
+	same: (a, b) => normalizeEol(a) === normalizeEol(b),
 	merge(doc, base, disk) {
-		const { text, clean } = threeWayMerge(base, disk, textOf(doc).toString());
+		const { text, clean } = threeWayMerge(normalizeEol(base), normalizeEol(disk), normalizeEol(textOf(doc).toString()));
 		applyTextDiff(textOf(doc), text, LOCAL_ORIGIN);
 		return clean;
 	},
@@ -337,8 +340,24 @@ export class DiskMirror {
 			const b = await this.vault.readBinary(vp);
 			return b ? bytesFingerprint(b) : null;
 		}
-		const t = await this.vault.read(vp);
+		const t = await this.readText(vp);
 		return t === null ? null : fingerprint(t);
+	}
+
+	/** Vault paths whose file uses "\r\n" line breaks (kept when sync rewrites the file). */
+	private crlf = new Set<string>();
+
+	/**
+	 * A note/canvas file's text with "\n" line breaks, as the CRDT holds it. Everything the mirror
+	 * compares or hashes is in this form. The file's own line-break style is remembered and restored
+	 * when sync writes it, so a "\r\n" file isn't rewritten just to change its line breaks.
+	 */
+	private async readText(vp: string): Promise<string | null> {
+		const t = await this.vault.read(vp);
+		if (t === null) return null;
+		if (t.includes("\r\n")) this.crlf.add(vp);
+		else if (t.includes("\n")) this.crlf.delete(vp);
+		return normalizeEol(t);
 	}
 
 	private dropBaseline(id: string) {
@@ -413,15 +432,16 @@ export class DiskMirror {
 	 * DiskChanged is thrown; the file is re-verified shortly after.
 	 */
 	private async selfWrite(vaultPath: string, text: string, expected?: string | null) {
-		if (expected !== undefined && (await this.vault.read(vaultPath)) !== expected) throw new DiskChanged(vaultPath);
+		if (expected !== undefined && (await this.readText(vaultPath)) !== (expected === null ? null : normalizeEol(expected))) throw new DiskChanged(vaultPath);
+		text = normalizeEol(text);
 		// Overwriting a file in a way that loses much of it: keep the old text locally first.
-		if (typeof expected === "string" && expected !== text && expected.trim() && retained(expected, text) < BACKUP_RETAINED_BELOW)
+		if (typeof expected === "string" && normalizeEol(expected) !== text && expected.trim() && retained(expected, text) < BACKUP_RETAINED_BELOW)
 			await this.backup(vaultPath, expected);
 		const list = this.expectedWrites.get(vaultPath) ?? [];
 		list.push(fingerprint(text));
 		if (list.length > 8) list.shift();
 		this.expectedWrites.set(vaultPath, list);
-		await this.vault.write(vaultPath, text);
+		await this.vault.write(vaultPath, this.crlf.has(vaultPath) ? text.replace(/\n/g, "\r\n") : text);
 	}
 
 	/** Write bytes we own; with `expected` (a disk hash, or null for "absent") a compare-and-swap. */
@@ -436,7 +456,7 @@ export class DiskMirror {
 	}
 
 	private consumeExpectedWrite(vaultPath: string, text: string): boolean {
-		return this.consumeExpectedHash(vaultPath, fingerprint(text));
+		return this.consumeExpectedHash(vaultPath, fingerprint(normalizeEol(text)));
 	}
 
 	private consumeExpectedHash(vaultPath: string, h: string): boolean {
@@ -468,6 +488,7 @@ export class DiskMirror {
 			this.expectedRenames.delete(to);
 			throw e;
 		}
+		if (this.crlf.delete(from)) this.crlf.add(to);
 		// The folders it left may now be empty leftovers of a folder renamed elsewhere.
 		const parts = from.split("/");
 		for (let i = parts.length - 1; i > 0; i--) this.vacated.add(parts.slice(0, i).join("/"));
@@ -508,6 +529,7 @@ export class DiskMirror {
 		let p = `${vaultPath.slice(0, dot)} (conflict ${this.opts.deviceName} ${d})${vaultPath.slice(dot)}`;
 		for (let i = 2; await this.vault.exists(p); i++) p = `${vaultPath.slice(0, dot)} (conflict ${this.opts.deviceName} ${d} ${i})${vaultPath.slice(dot)}`;
 		this.addLocalOnly(p);
+		if (this.crlf.has(vaultPath)) this.crlf.add(p);
 		await this.selfWrite(p, text);
 		this.notices.emit({ kind: "conflict", message: `${why}: kept your version as "${p}"`, paths: [vaultPath, p] });
 		return p;
@@ -698,7 +720,7 @@ export class DiskMirror {
 			} else {
 				// Notes/canvases may also have been edited while closed: the clearly most similar
 				// last-synced text, if similar enough.
-				const D = await this.vault.read(vp);
+				const D = await this.readText(vp);
 				if (D === null) continue;
 				const scored: [Entry, number][] = [];
 				for (const e of missing) {
@@ -732,7 +754,7 @@ export class DiskMirror {
 			const dh = await this.diskHash(vp, "blob");
 			return dh === base.hash && e.blob && e.blob.hash !== base.hash ? "overwrite" : "none";
 		}
-		const d = await this.vault.read(vp);
+		const d = await this.readText(vp);
 		if (d === null || fingerprint(d) !== base.hash) return "none";
 		const seq = this.space.localSeq(e.id);
 		const head = this.space.heads.get(e.id) ?? seq;
@@ -763,7 +785,7 @@ export class DiskMirror {
 	private async reconcileFile(e: Entry, vp: string, base: Baseline | undefined): Promise<void> {
 		const stale = (this.space.heads.get(e.id) ?? 0n) > this.space.localSeq(e.id);
 		if (base && !stale && base.path === e.path) {
-			const d0 = await this.vault.read(vp);
+			const d0 = await this.readText(vp);
 			if (d0 !== null && fingerprint(d0) === base.hash && base.seq === this.space.localSeq(e.id).toString() && !this.space.isLoaded(e.id)) {
 				// Disk unchanged since last sync and no newer remote state: nothing to do.
 				return;
@@ -775,7 +797,7 @@ export class DiskMirror {
 		try {
 			const model = contentModel(e.kind);
 			const C = model.read(doc);
-			const D = await this.vault.read(vp);
+			const D = await this.readText(vp);
 			if (D === null) {
 				if (base && this.removedLocally(vp)) return; // a local delete/move of it is queued
 				if (base) {
@@ -943,7 +965,7 @@ export class DiskMirror {
 		const known = this.toRel(vp) === null ? undefined : this.entryByPath(this.toRel(vp)!);
 		const kind = known && known.kind !== "folder" ? known.kind : fileKind(vp);
 		if (kind === "blob") return this.onLocalBlobWrite(vp);
-		const D = await this.vault.read(vp);
+		const D = await this.readText(vp);
 		const rel = this.toRel(vp)!;
 		if (D === null) {
 			// Moved/deleted before we got here; let the sweep reconcile whatever is there now.
@@ -1053,7 +1075,7 @@ export class DiskMirror {
 			const D = await this.vault.readBinary(vp);
 			return D === null ? undefined : this.createBlobEntry(rel, D);
 		}
-		const D = await this.vault.read(vp);
+		const D = await this.readText(vp);
 		if (D === null) return;
 		const rel = this.toRel(vp)!;
 		const existing = this.entryByPath(rel);
@@ -1357,7 +1379,7 @@ export class DiskMirror {
 			this.notices.emit({ kind: "preserved", message: `"${vp}" was deleted on another device but had local changes, so it was kept.`, paths: [vp] });
 			return;
 		}
-		const D = (await this.vault.read(vp)) ?? "";
+		const D = (await this.readText(vp)) ?? "";
 		if (base) {
 			// Local edits since last sync beat the remote delete: revive.
 			const rel = this.toRel(vp)!;
@@ -1454,7 +1476,7 @@ export class DiskMirror {
 		try {
 			const model = contentModel(e.kind);
 			const C = model.read(doc);
-			const D = await this.vault.read(vp);
+			const D = await this.readText(vp);
 			if (D !== null && model.same(D, C)) {
 				await this.setBaseline(id, e.path, D);
 				return;
@@ -1794,7 +1816,7 @@ export class DiskMirror {
 			}
 			const doc = await this.space.acquire(docId);
 			try {
-				return { crdt: textOf(doc).toString(), disk: await this.vault.read(vaultPath) };
+				return { crdt: textOf(doc).toString(), disk: await this.readText(vaultPath) };
 			} finally {
 				this.space.release(docId);
 			}
