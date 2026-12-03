@@ -50,13 +50,15 @@ export class DocSync {
 	private awareness: Awareness | null = null;
 	/** Newest key epoch integrated so far (see handleUpdates). */
 	private maxEpoch = 0;
-	/** Stopped at an update an unverified key couldn't decrypt (see keysChanged). */
+	/**
+	 * Stopped at an update an unverified key couldn't decrypt. The rest of the feed is ignored
+	 * (no resync) until keysChanged() or the next connect fetches it again.
+	 */
 	private waitingForKey = false;
 
 	/** The space's keys changed: fetch again anything we stopped at for want of the right key. */
 	keysChanged(): void {
 		if (!this.waitingForKey || this.closed) return;
-		this.waitingForKey = false;
 		this.resync("keys changed");
 	}
 	private subscribed = false;
@@ -117,6 +119,7 @@ export class DocSync {
 		if (this.closed) return;
 		for (const p of this.pending) p.ref = null;
 		this.snapshotInFlight = null;
+		this.waitingForKey = false; // the backlog comes again: try it with the keys we have now
 		this.subscribed = true;
 		this.phase = "syncing";
 		this.ctx.conn.send({
@@ -162,6 +165,8 @@ export class DocSync {
 			Y.applyUpdate(this.ydoc, plain, REMOTE_ORIGIN);
 		} catch (e) {
 			log.warn(`snapshot decrypt failed on ${this.key}`, e);
+			// The key may still be on its way (see handleUpdates): wait for it rather than resyncing.
+			if (!this.ctx.keyTrusted(s.epoch)) this.waitingForKey = true;
 			return;
 		}
 		this.setSeq(s.baseSeq);
@@ -172,6 +177,9 @@ export class DocSync {
 	}
 
 	handleUpdates(msg: Updates): void {
+		// Waiting for a key: nothing after the update we stopped at can be integrated, and a
+		// resync would only fetch it again. keysChanged() (or a reconnect) picks it up.
+		if (this.waitingForKey) return;
 		let applied = false;
 		this.ydoc.transact(() => {
 			for (const u of msg.updates) {
@@ -225,6 +233,7 @@ export class DocSync {
 		this.phase = "live";
 		this.sinceSnapshot = { count: d.updatesSinceSnapshot, bytes: Number(d.bytesSinceSnapshot) };
 		this.lastSnapshotAt = Number(d.snapshotCreatedAt);
+		if (this.waitingForKey) return; // behind on purpose until the key arrives (see keysChanged)
 		if (d.latestSeq > this.lastSeq && this.pending.length === 0) {
 			// Server says there's more than we got — shouldn't happen, but recover.
 			this.resync(`syncDone latest ${d.latestSeq} > have ${this.lastSeq}`);
