@@ -111,6 +111,31 @@ describe("blob sync", () => {
 		expect(copies[0]).toMatch(/^f \(conflict .*\)\.bin$/);
 	});
 
+	it("a version that lost a recording race to another device survives a delete that followed", async () => {
+		const { a, b } = await pair({ "f.bin": bytes(0) });
+		await converged(a, b);
+		await b.vault.userWriteBinary("f.bin", bytes(2, 2));
+		await converged(a, b);
+		// Another device recorded its own version at the same moment and won (the index keeps one
+		// writer's blob/prev), so B's version is in neither; then someone deleted the attachment.
+		// This all reaches B in one update, before B has noticed its version lost the race.
+		const idx = a.engine.mirror!.index;
+		const e = entryFor(a, "f.bin")!;
+		const m = idx.files.get(e.id)!;
+		idx.ydoc.transact(() => {
+			m.set("blob", JSON.stringify(e.prev![0]));
+			m.set("prev", "[]");
+			m.set("deleted", true);
+		}, "test");
+		await eventually(() => b.engine.mirror!.index.get(e.id)?.deleted === true, 5000, "B sees the delete");
+		await eventually(() => !b.vault.files.has("f.bin"), 5000, "B handles the delete");
+		await b.engine.idle();
+		const kept = [...b.vault.files.entries()].filter(([, v]) => typeof v !== "string" && bytesFingerprint(v) === bytesFingerprint(bytes(2, 2)));
+		expect(kept.length).toBe(1);
+		expect(kept[0][0]).toMatch(/^f \(conflict .*\)\.bin$/);
+		expect(b.vault.files.has("f.bin")).toBe(false);
+	});
+
 	it("a local edit beats a remote delete", async () => {
 		const { host, a, b } = await pair({ "k.png": bytes(9) });
 		await converged(a, b);

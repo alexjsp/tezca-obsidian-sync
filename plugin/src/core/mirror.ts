@@ -1440,6 +1440,22 @@ export class DiskMirror {
 		}
 		if (base && dh === base.hash) {
 			if (this.brakeEngaged) return;
+			const unseen = e.kind === "blob" && e.blob?.hash !== base.hash && !(e.prev ?? []).some((r) => r.hash === base.hash);
+			if (unseen && rel !== null && this.isConfigPath(rel)) {
+				// A settings file: a copy beside it would be clutter; keep a local safety copy instead.
+				const cur = await this.vault.readBinary(vp);
+				if (cur) await this.backup(vp, cur);
+			} else if (unseen) {
+				// Our version is in none of the entry's versions: it was recorded at the same moment as
+				// another device's and lost that race, so whoever deleted the file never saw it. Keep it.
+				let p = this.conflictCopyPath(vp, 1);
+				for (let i = 2; await this.vault.exists(p); i++) p = this.conflictCopyPath(vp, i);
+				this.addLocalOnly(p);
+				await this.selfRename(vp, p);
+				this.dropBaseline(e.id);
+				this.notices.emit({ kind: "preserved", message: `"${vp}" was deleted on another device before your version of it synced, so yours is kept as "${p}".`, paths: [vp, p] });
+				return;
+			}
 			await this.selfRemove(vp);
 			this.dropBaseline(e.id);
 			// Its folder may be a leftover too (a folder renamed and then deleted elsewhere).
