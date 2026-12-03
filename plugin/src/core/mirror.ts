@@ -638,28 +638,40 @@ export class DiskMirror {
 			plan.push(() => this.reconcileEntry(e, actual ?? vp, base));
 		}
 
-		// 3. tombstoned entries whose files are still on disk
+		// 3. tombstoned entries whose files are still on disk. A file sits where we last put it (its
+		//    baseline), which differs from the index path if it was renamed elsewhere before the delete.
 		const tombByPath = new Map<string, Entry>();
-		for (const e of this.index.all()) if (e.deleted) tombByPath.set(canonicalPath(e.path), e);
+		const tombs = this.index.all().filter((e) => e.deleted);
+		for (const e of tombs) if (!this.state.baselines[e.id]) tombByPath.set(canonicalPath(e.path), e);
+		for (const e of tombs) {
+			const b = this.state.baselines[e.id];
+			if (b) tombByPath.set(canonicalPath(b.path), e);
+		}
 
 		// 4. disk files without a live entry
+		const handled = new Set<string>();
 		for (const [k, vp] of diskFiles) {
 			const tomb = tombByPath.get(k);
 			if (tomb) {
 				const base = this.state.baselines[tomb.id];
 				if (base && (await this.diskHash(vp, tomb.kind)) === base.hash) deletes++;
+				handled.add(tomb.id);
 				plan.push(() => this.handleRemoteDelete(tomb, vp));
 			} else plan.push(() => this.importNewFile(vp));
 		}
 		for (const [, vp] of diskFolders)
 			plan.push(async () => {
-				// Left behind by a folder renamed elsewhere while we were away (its files just moved out).
+				// Left behind by a folder renamed (or deleted) elsewhere while we were away: its files
+				// just moved out or were removed.
 				if (this.vacated.has(vp)) return;
 				await this.importNewFolder(vp);
 			});
 
-		// 5. tombstones with baselines whose file is gone everywhere: forget the baseline
-		for (const e of this.index.all()) if (e.deleted && this.state.baselines[e.id] && !diskFiles.has(canonicalPath(e.path))) this.dropBaseline(e.id);
+		// 5. tombstones with baselines whose file is gone everywhere: forget the baseline. Only once
+		//    the plan has run: until then a step may still need it to recognise the deleted file.
+		plan.push(async () => {
+			for (const e of tombs) if (!handled.has(e.id) && this.state.baselines[e.id] && this.index.get(e.id)?.deleted) this.dropBaseline(e.id);
+		});
 
 		// 6. safety brake
 		const total = Math.max(1, [...byPath.values()].filter((e) => e.kind !== "folder").length);
@@ -703,7 +715,13 @@ export class DiskMirror {
 			missing.push(e);
 		}
 		if (!missing.length) return false;
-		const tombs = new Set(this.index.all().filter((e) => e.deleted).map((e) => canonicalPath(e.path)));
+		const tombs = new Set<string>();
+		for (const e of this.index.all()) {
+			if (!e.deleted) continue;
+			tombs.add(canonicalPath(e.path));
+			const b = this.state.baselines[e.id];
+			if (b) tombs.add(canonicalPath(b.path)); // where its file actually is here
+		}
 		const baseTexts = new Map<string, string | null>();
 		let moved = false;
 		for (const [k, vp] of diskFiles) {
@@ -1370,6 +1388,9 @@ export class DiskMirror {
 			if (this.brakeEngaged) return;
 			await this.selfRemove(vp);
 			this.dropBaseline(e.id);
+			// Its folder may be a leftover too (a folder renamed and then deleted elsewhere).
+			const parts = vp.split("/");
+			for (let i = parts.length - 1; i > 0; i--) this.vacated.add(parts.slice(0, i).join("/"));
 			return;
 		}
 		if (base && e.kind === "blob") {
