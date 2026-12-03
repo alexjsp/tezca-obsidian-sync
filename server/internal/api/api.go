@@ -73,6 +73,9 @@ type Config struct {
 	// address, then one more per FailEvery (defaults DefaultFailBurst, DefaultFailEvery).
 	FailBurst int
 	FailEvery time.Duration
+	// ReplayCap bounds the signatures remembered for replay protection (default
+	// DefaultReplayCap). While it's full, state-changing signed requests get 503.
+	ReplayCap int
 }
 
 // Notifier reaches live WebSocket sessions after a membership or key change.
@@ -124,7 +127,7 @@ func New(cfg Config) *API {
 	if !ValidPluginRepo(cfg.PluginRepo) {
 		cfg.PluginRepo = DefaultPluginRepo
 	}
-	a := &API{cfg: cfg, log: cfg.Logger, mux: http.NewServeMux(), replay: newReplayCache(),
+	a := &API{cfg: cfg, log: cfg.Logger, mux: http.NewServeMux(), replay: newReplayCache(cfg.ReplayCap),
 		fails: newFailLimiter(cfg.FailBurst, cfg.FailEvery)}
 	m := a.mux
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok") })
@@ -386,7 +389,12 @@ func (a *API) checkReplay(r *http.Request, ah authHeader) error {
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		return nil
 	}
-	if !a.replay.firstUse(ah.pk, ah.sig, ah.ts, a.cfg.Now().Unix()) {
+	fresh, full := a.replay.firstUse(ah.pk, ah.sig, ah.ts, a.cfg.Now().Unix())
+	if full {
+		a.log.Warn("replay cache full: refusing signed request")
+		return herr(http.StatusServiceUnavailable, "server busy: try again shortly")
+	}
+	if !fresh {
 		return herr(http.StatusConflict, "duplicate request: sign it again with a new timestamp")
 	}
 	return nil
@@ -416,11 +424,12 @@ func (a *API) authenticate(r *http.Request) (store.User, []byte, error) {
 	if !ah.verify(r, sum[:]) {
 		return store.User{}, nil, herr(http.StatusUnauthorized, "bad signature")
 	}
-	if err := a.checkReplay(r, ah); err != nil {
-		return store.User{}, nil, err
-	}
+	// Only a registered user's signature is remembered, so unknown keys can't grow the cache.
 	u, err := a.user(r, ah)
 	if err != nil {
+		return store.User{}, nil, err
+	}
+	if err := a.checkReplay(r, ah); err != nil {
 		return store.User{}, nil, err
 	}
 	return u, body, nil

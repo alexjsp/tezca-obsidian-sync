@@ -106,7 +106,8 @@ because authentication is by signature, never by cookies.
 HTTP errors return a JSON body `{"error": "..."}` with status 400 (bad input), 401 (bad, missing or
 skewed signature, or unknown user), 403 (not admin, wrong claim code, or not a member of the space / not allowed to write), 404 (unknown invite or
 pairing), 409 (already claimed, invite redeemed by another key, last owner, key set doesn't match, reused signature), 410 (invite expired or revoked),
-413 (too large) or 429 (too many open pairings, or too many failed attempts; see "Rate limits").
+413 (too large), 429 (too many open pairings, or too many failed attempts; see "Rate limits") or
+503 (busy; retry later).
 
 Request bodies have read deadlines: a JSON body must arrive within 30 s, and a blob upload may take
 as long as it keeps moving, but a pause of more than 60 s ends it. The connection is closed when a
@@ -120,7 +121,10 @@ Each signature on a state-changing request (anything but `GET`/`HEAD`, and excep
 which are idempotent) is accepted once: the server remembers `(pk, ts, sig)` for as long as `ts`
 is within the skew window and answers a repeat with 409 `duplicate request: sign it again with a
 new timestamp`. Ed25519 signatures are deterministic, so a client that sends the same request twice
-within one second must sign the second one with a later `ts`.
+within one second must sign the second one with a later `ts`. Only signatures of registered users
+are remembered, and the server remembers a bounded number at once: while that's full, a
+state-changing signed request gets 503 `server busy: try again shortly` and can be retried
+(re-signed) later.
 
 #### Removing a user
 

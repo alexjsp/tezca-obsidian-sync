@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"tezca/server/internal/api"
 	"tezca/server/internal/sigs"
 )
 
@@ -72,5 +73,31 @@ func TestHTTPReplay(t *testing.T) {
 	}
 	if code, out := good(); code != 409 {
 		t.Fatalf("share invite replay: %d %v", code, out)
+	}
+}
+
+// Only host users' signatures are remembered, and a full replay cache refuses new
+// state-changing requests with 503 instead of growing.
+func TestHTTPReplayCacheBounded(t *testing.T) {
+	e := newEnvAPI(t, nil, func(c *api.Config) { c.ReplayCap = 3 })
+	admin := newIdent()
+	e.claim(admin)
+	ct := map[string]string{"ciphertext": b64.EncodeToString([]byte("sealed"))}
+	for i := 0; i < 10; i++ {
+		if code, out := e.call("POST", "/api/pairings", ct, newIdent(), 0); code != 401 {
+			t.Fatalf("unknown key %d: %d %v", i, code, out)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		if code, out := e.call("POST", "/api/pairings", ct, admin, 0); code != 200 {
+			t.Fatalf("pairing %d: %d %v", i, code, out)
+		}
+	}
+	if code, out := e.call("POST", "/api/pairings", ct, admin, 0); code != 503 {
+		t.Fatalf("over the cap: %d %v", code, out)
+	}
+	// Reads aren't recorded, so they still work.
+	if code, out := e.call("GET", "/api/invites", nil, admin, 0); code != 200 {
+		t.Fatalf("read: %d %v", code, out)
 	}
 }
