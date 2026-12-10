@@ -64,18 +64,21 @@ install-plugin vault: build
   mkdir -p {{quote(vault)}}/.obsidian/plugins/tezca-sync
   cp plugin/main.js plugin/manifest.json plugin/styles.css {{quote(vault)}}/.obsidian/plugins/tezca-sync/
 
-# Publish a plugin release to GitHub (BRAT installs/updates from these), after you've read its notes. Usage: just release 0.1.1
-release version: (_release-preflight version) check
+# Publish a plugin release to GitHub (BRAT installs/updates from these), after you've read its notes.
+# Usage: just release 0.1.1, or just release 0.1.1 --yes to publish the notes in CHANGELOG.md without asking
+release version *flags: (_release-preflight version flags) check
   #!/usr/bin/env bash
   set -euo pipefail
   v={{quote(version)}}
   notes=$(mktemp)
   scripts/release-notes draft "$v"
+  yes={{ if flags == "--yes" { "1" } else { "" } }}
   while :; do
     scripts/release-notes show "$v" > "$notes"
     printf '\n── Release notes for %s (CHANGELOG.md) ──\n\n' "$v"
     cat "$notes"
     echo
+    [ -n "$yes" ] && break
     read -r -p "Publish $v with these notes? [p]ublish, [e]dit, [s]top: " answer < /dev/tty
     case "$answer" in
       p|publish) break ;;
@@ -101,10 +104,18 @@ release-notes version="Unreleased":
 
 # Refuse a release from the wrong place or one that reuses a version (runs before the checks)
 [private]
-_release-preflight version:
+_release-preflight version flags="":
   #!/usr/bin/env bash
   set -euo pipefail
   v={{quote(version)}}
+  case {{quote(flags)}} in
+    ""|--yes) ;;
+    *) echo "unknown option {{flags}} (the only one is --yes)" >&2; exit 1 ;;
+  esac
+  # Without --yes the notes are confirmed at a prompt, which needs a terminal.
+  if [ -z {{quote(flags)}} ] && ! { : < /dev/tty; } 2>/dev/null; then
+    echo "no terminal to confirm the release notes at; run with --yes to publish what's in CHANGELOG.md" >&2; exit 1
+  fi
   [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 1.2.3, got '$v'" >&2; exit 1; }
   [ "$(git branch --show-current)" = main ] || { echo "releases are cut from main" >&2; exit 1; }
   # CHANGELOG.md may hold the notes a stopped release left for the next try.

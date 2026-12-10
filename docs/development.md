@@ -58,6 +58,8 @@ just release-notes 0.6.0   # print what the next release's notes would be; chang
 
 `just release` adds that draft to the top of [CHANGELOG.md](../CHANGELOG.md), shows it, and asks whether to publish, edit or stop. **Edit** opens CHANGELOG.md (in a Hammock editor pane when run in Hammock, otherwise `$VISUAL` or `$EDITOR`); tidy the draft there: merge notes about one feature, drop internal ones, reword. **Publish** commits CHANGELOG.md with the release and uses that version's section as the GitHub Release's notes. **Stop** leaves the edited notes in CHANGELOG.md, uncommitted, and the next `just release` of that version picks them up rather than drafting again.
 
+To release without the prompt (from a script, or an agent with no terminal), tidy the notes first with `scripts/release-notes draft 0.7.0` and an edit of CHANGELOG.md, then run `just release 0.7.0 --yes`: it publishes that version's notes as they stand in CHANGELOG.md (drafting them if there are none) without asking. Without `--yes` and without a terminal, `just release` stops before doing anything.
+
 ## Deploying your own build to Unraid
 
 `just deploy-unraid` builds the server on the Unraid box and restarts it, from a local `.env` (copy `.env.example`). The [Unraid template](https://github.com/alexjsp/unraid-community-apps/blob/main/templates/tezca.xml) is the way for everyone else.
