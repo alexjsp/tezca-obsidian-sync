@@ -201,6 +201,7 @@ describe("edge cases", function () {
 			});
 		});
 		await waitFor(async () => (await phone.noticesSeen()).some((n) => n.includes("Sync paused")), { what: "the brake notice", timeout: 30_000 });
+		assert.match((await statusText(phone)) ?? "", /^Tezca: paused/, "the status bar says so");
 		await sleep(3_000);
 		assert.equal(listFiles(mac.vaultPath).filter((f) => f.startsWith("Bulk/")).length, 24, "nothing was deleted on the mac");
 		assert.deepEqual(conflictFiles(mac), []);
@@ -210,6 +211,7 @@ describe("edge cases", function () {
 		// One way out: bring the files back.
 		await phone.command("tezca-sync:restore-missing");
 		await waitFor(() => bulk(phone) === 24, { what: "files restored on the phone" });
+		assert.doesNotMatch((await statusText(phone)) ?? "", /paused/, "no longer paused");
 		await waitConverged([mac, phone]);
 
 		// The other: confirm the deletes.

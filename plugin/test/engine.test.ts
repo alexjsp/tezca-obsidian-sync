@@ -105,6 +105,23 @@ describe("sync engine (mock host)", () => {
 		expect(a.vault.files.get("b-only.md")).toBe("made offline");
 	});
 
+	it("counts edits made offline as waiting until the server has them", async () => {
+		const { host, a, b } = await pair({ a: { "n.md": "one\n", "m.md": "two\n" } });
+		await converged(a, b);
+		expect(a.engine.currentStatus().unsent).toBe(0);
+		host.down = true;
+		host.dropAll();
+		await eventually(() => a.engine.currentStatus().conn !== "online", 2000, "offline");
+		await a.vault.userWrite("n.md", "one, edited\n");
+		await a.vault.userWrite("m.md", "two, edited\n");
+		await eventually(() => a.engine.currentStatus().unsent >= 2, 2000, "edits waiting");
+		await a.engine.idle();
+		expect(a.engine.currentStatus().unsent).toBe(2);
+		host.down = false;
+		a.engine.conn.reconnectNow();
+		await eventually(() => a.engine.currentStatus().unsent === 0, 8000, "sent");
+	});
+
 	it("restart: picks up edits made while the plugin was not running", async () => {
 		const { host, id, spaceId, a, b } = await pair({ a: { "n.md": "base\n" } });
 		await converged(a, b);
@@ -434,7 +451,10 @@ describe("safety brake", () => {
 		await a.engine.idle();
 		expect(count(a.vault)).toBe(24);
 		expect(count(b2.vault)).toBe(2);
+		expect(b2.engine.currentStatus().paused).toBe(true);
+		expect(a.engine.currentStatus().paused).toBe(false);
 		b2.engine.restoreMissing();
+		expect(b2.engine.currentStatus().paused).toBe(false);
 		await eventually(() => count(b2.vault) === 24, 8000, "files restored");
 		expect(count(a.vault)).toBe(24);
 	});
@@ -443,7 +463,9 @@ describe("safety brake", () => {
 		const { a, b2 } = await massDeleteWhileClosed();
 		await b2.engine.idle();
 		expect(count(a.vault)).toBe(24);
+		expect(b2.engine.currentStatus().paused).toBe(true);
 		await b2.engine.forceReconcile();
+		expect(b2.engine.currentStatus().paused).toBe(false);
 		await eventually(() => count(a.vault) === 2, 8000, "deletes reach A");
 		expect(count(b2.vault)).toBe(2);
 	});

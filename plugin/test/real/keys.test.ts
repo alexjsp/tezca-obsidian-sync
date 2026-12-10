@@ -42,9 +42,10 @@ describe("key trust (real server)", () => {
 		const mallory = identityFromSeed(randomBytes(32));
 		space.index.ydoc.getMap<string>("keys").set(String(epoch), JSON.stringify(makeCommitment(mallory, space.spaceId, epoch, space.keyFor(epoch))));
 		expect(space.canEncrypt(epoch)).toBe(false);
-		// Sync carries on under the real key.
+		// Edits wait for a key this device trusts rather than go out under the host's.
 		await a.vault.userWrite("n.md", "still private");
-		await eventually(() => a.engine.currentStatus().unsent === 0, 5000, "sent");
+		await eventually(() => a.engine.currentStatus().unsent > 0, 5000, "edit held");
+		expect(space.currentEpoch()).toBe(0);
 	});
 
 	it("trusts a shared folder's new key only when an owner it knew committed it", async () => {

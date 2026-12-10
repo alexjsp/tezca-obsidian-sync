@@ -96,6 +96,8 @@ export class SpaceSync implements SpaceContext {
 	private seqsDirty = false;
 	/** Docs with unacknowledged local updates (persisted, so they are flushed after a restart). */
 	private pendingDocs = new Set<string>();
+	/** `unsentDocs` changed. */
+	readonly pendingChanged = new Emitter<void>();
 	/** Docs we hold open only to flush their pending updates. */
 	private flushHolds = new Set<string>();
 	private seqsTimer: ReturnType<typeof setTimeout> | null = null;
@@ -627,6 +629,12 @@ export class SpaceSync implements SpaceContext {
 		}
 		this.seqsDirty = true;
 		this.scheduleSeqsSave();
+		this.pendingChanged.emit();
+	}
+
+	/** How many docs (notes, and the file list) have local changes the server hasn't acknowledged. */
+	get unsentDocs(): number {
+		return this.pendingDocs.size;
 	}
 
 	private scheduleSeqsSave() {

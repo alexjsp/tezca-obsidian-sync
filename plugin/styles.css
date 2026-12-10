@@ -2,11 +2,13 @@
 .tezca-status-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--text-faint); }
 .tezca-status[data-state="ok"] .tezca-status-dot { background: var(--color-green); }
 .tezca-status[data-state="busy"] .tezca-status-dot { background: var(--color-yellow); }
+.tezca-status[data-state="paused"] .tezca-status-dot { background: var(--color-yellow); }
 .tezca-status[data-state="err"] .tezca-status-dot { background: var(--color-red); }
 .tezca-copy-phrase { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 10px 16px; height: auto; margin: 0 0 1em; font-weight: var(--font-semibold); }
 .tezca-copy-phrase.is-copied { color: var(--color-green); }
 .tezca-copy-icon { display: inline-flex; }
 .tezca-notice { cursor: pointer; }
+.tezca-notice-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .tezca-notice-list { margin: 4px 0 0; padding-left: 1.2em; }
 .tezca-notice-hint { margin-top: 4px; opacity: 0.75; font-size: var(--font-ui-smaller); }
 .tezca-notice-modal-list { padding-left: 1.2em; max-height: 50vh; overflow-y: auto; user-select: text; }
@@ -73,7 +75,10 @@
 .tezca-pill .tezca-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); }
 .tezca-pill[data-state="ok"] .tezca-status-dot { background: var(--color-green); }
 .tezca-pill[data-state="busy"] .tezca-status-dot { background: var(--color-yellow); }
+.tezca-pill[data-state="paused"] .tezca-status-dot { background: var(--color-yellow); }
 .tezca-pill[data-state="err"] .tezca-status-dot { background: var(--color-red); }
+.tezca-attention { border: 1px solid var(--background-modifier-border); border-left: 3px solid var(--color-yellow); border-radius: var(--radius-m); padding: 12px 14px; margin-bottom: 12px; }
+.tezca-attention-err { border-left-color: var(--color-red); }
 .tezca-settings-note { color: var(--text-muted); font-size: var(--font-ui-small); padding: 4px 0 10px; }
 .tezca-share-row .setting-item-name { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .tezca-row-icon { display: inline-flex; color: var(--text-muted); }

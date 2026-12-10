@@ -45,6 +45,7 @@ import { LinkModal, RecoveryKeyModal, choose, confirm, form } from "./obsidian/m
 import { TezcaSettingTab } from "./obsidian/settings";
 import { NoticeBatcher } from "./obsidian/notice-batch";
 import { showBatch } from "./obsidian/notices";
+import { statusBarText, statusLabel, type StatusState } from "./obsidian/status";
 import { ObsidianVault } from "./obsidian/vault-adapter";
 
 export interface TezcaSettings {
@@ -136,6 +137,7 @@ export default class TezcaPlugin extends Plugin {
 
 		this.statusEl = this.addStatusBarItem();
 		this.statusEl.addClass("tezca-status");
+		this.statusEl.addEventListener("click", () => this.onStatusClick());
 		this.renderStatus();
 		this.presenceEl = this.addStatusBarItem();
 		this.presenceEl.addClass("tezca-presence");
@@ -161,21 +163,8 @@ export default class TezcaPlugin extends Plugin {
 			id: "force-reconcile",
 			name: "Force full reconcile (apply changes the safety brake paused)",
 			checkCallback: (checking) => {
-				const engine = this.engine;
-				if (!engine) return false;
-				if (!checking)
-					void (async () => {
-						const ok = await confirm(
-							this.app,
-							"Force full reconcile?",
-							"Files missing or changed on this device will be deleted or overwritten on all your devices (deleted files stay in Recently deleted).",
-							"Apply",
-							true,
-						);
-						if (!ok) return;
-						await engine.forceReconcile();
-						new Notice("Tezca: reconciled.");
-					})();
+				if (!this.engine) return false;
+				if (!checking) void this.forceReconcile();
 				return true;
 			},
 		});
@@ -183,12 +172,8 @@ export default class TezcaPlugin extends Plugin {
 			id: "restore-missing",
 			name: "Restore files missing from this device",
 			checkCallback: (checking) => {
-				const engine = this.engine;
-				if (!engine) return false;
-				if (!checking) {
-					engine.restoreMissing();
-					new Notice("Tezca: restoring missing files…");
-				}
+				if (!this.engine) return false;
+				if (!checking) this.restoreMissing();
 				return true;
 			},
 		});
@@ -477,8 +462,10 @@ export default class TezcaPlugin extends Plugin {
 				this.reloadNotice();
 				return;
 			}
-			if (n.kind === "brake") new Notice(`Tezca: ${n.message}`, 0);
-			else batcher.add(n);
+			if (n.kind === "brake") {
+				this.brakeMessage = n.message;
+				this.showBrakeChoice();
+			} else batcher.add(n);
 		});
 		engine.conn.statusChanged.on((s) => {
 			if (s === "unauthorized")
@@ -544,23 +531,78 @@ export default class TezcaPlugin extends Plugin {
 		const el = this.statusEl;
 		if (!el) return;
 		let text: string;
-		let cls: string;
+		let cls: StatusState;
 		if (!this.isConfigured) [text, cls] = ["Tezca: not set up", "off"];
 		else if (!this.engine) [text, cls] = ["Tezca: stopped", "off"];
 		else {
-			const s = this.lastStatus ?? this.engine.currentStatus();
-			if (s.conn === "online") [text, cls] = s.ready && !s.busy ? ["Tezca: synced", "ok"] : ["Tezca: syncing…", "busy"];
-			else if (s.conn === "connecting") [text, cls] = ["Tezca: connecting…", "busy"];
-			else if (s.conn === "unauthorized") [text, cls] = ["Tezca: access denied", "err"];
-			else if (s.conn === "update-required") [text, cls] = ["Tezca: update required", "err"];
-			else [text, cls] = ["Tezca: offline", "off"];
+			const [label, state] = statusLabel(this.lastStatus ?? this.engine.currentStatus());
+			[text, cls] = [statusBarText(label), state];
 		}
 		// All's well: just the dot (hover for the text). Anything else says what's going on.
 		el.empty();
 		el.createSpan({ cls: "tezca-status-dot" });
 		if (cls !== "ok") el.createSpan({ cls: "tezca-status-text", text });
 		el.dataset.state = cls;
-		el.setAttr("aria-label", text);
+		el.setAttr("aria-label", cls === "paused" ? `${text}. ${Platform.isMobile ? "Tap" : "Click"} for what to do.` : text);
+		el.toggleClass("mod-clickable", cls === "paused");
+	}
+
+	/** The status bar was clicked: offer what it's asking for. */
+	private onStatusClick() {
+		if (this.engine?.currentStatus().paused) this.showBrakeChoice();
+	}
+
+	/** What the safety brake said, to show again from the status bar. */
+	private brakeMessage = "";
+	private brakeNotice: Notice | null = null;
+
+	/** The safety brake's notice, with its two ways out. Stays until dismissed. */
+	showBrakeChoice() {
+		const engine = this.engine;
+		if (!engine) return;
+		this.brakeNotice?.hide();
+		const frag = createFragment();
+		frag.createDiv({
+			text: `Tezca: ${this.brakeMessage || "Sync paused: many files changed or went missing while Tezca wasn't running, so nothing was overwritten or deleted on your other devices."}`,
+		});
+		const actions = frag.createDiv({ cls: "tezca-notice-actions" });
+		const notice = new Notice(frag, 0);
+		this.brakeNotice = notice;
+		notice.noticeEl.addClass("tezca-brake-notice");
+		actions.createEl("button", { text: "Restore missing files" }).addEventListener("click", () => {
+			notice.hide();
+			this.restoreMissing();
+		});
+		actions.createEl("button", { text: "Apply changes…" }).addEventListener("click", () => {
+			notice.hide();
+			void this.forceReconcile();
+		});
+	}
+
+	/** One answer to the safety brake: write back the synced files missing here. */
+	restoreMissing() {
+		const engine = this.engine;
+		if (!engine) return;
+		engine.restoreMissing();
+		this.brakeNotice?.hide();
+		new Notice("Tezca: restoring missing files…");
+	}
+
+	/** The other answer: apply this device's changes and deletions everywhere, after confirming. */
+	async forceReconcile() {
+		const engine = this.engine;
+		if (!engine) return;
+		const ok = await confirm(
+			this.app,
+			"Force full reconcile?",
+			"Files missing or changed on this device will be deleted or overwritten on all your devices (deleted files stay in Recently deleted).",
+			"Apply",
+			true,
+		);
+		if (!ok) return;
+		this.brakeNotice?.hide();
+		await engine.forceReconcile();
+		new Notice("Tezca: reconciled.");
 	}
 
 	/** Who else has the active note open (from encrypted awareness). */

@@ -46,7 +46,10 @@ export interface EngineStatus {
 	conn: ConnStatus;
 	ready: boolean;
 	busy: boolean;
+	/** Docs with local changes the server hasn't acknowledged yet. */
 	unsent: number;
+	/** The safety brake held back changes, until the user applies them or restores the files. */
+	paused: boolean;
 }
 
 /** A space being synced into the vault. */
@@ -143,6 +146,8 @@ export class SyncEngine {
 	/** Serialises mount/unmount work. */
 	private mountQueue: Promise<unknown> = Promise.resolve();
 	private starting = new Set<string>();
+	/** Mirrors whose last reconcile the safety brake held back. */
+	private readonly paused = new Set<DiskMirror>();
 
 	constructor(readonly opts: EngineOptions) {
 		this.http = opts.http ?? fetchHttp;
@@ -280,9 +285,16 @@ export class SyncEngine {
 			retryMs: this.opts.blobRetryMs,
 			excluded,
 		});
-		mirror.notices.on((n) => this.notices.emit(n));
+		mirror.notices.on((n) => {
+			if (n.kind === "brake") {
+				this.paused.add(mirror);
+				this.emitStatus();
+			}
+			this.notices.emit(n);
+		});
 		mirror.docReplaced.on((d) => this.docReplaced.emit(d));
 		mirror.idleChanged.on(() => this.emitStatus());
+		space.pendingChanged.on(() => this.emitStatus());
 		return mirror;
 	}
 
@@ -556,11 +568,15 @@ export class SyncEngine {
 	/** Apply what the safety brake paused, in every mounted space. */
 	async forceReconcile(): Promise<void> {
 		for (const s of this.allSpaces()) await s.mirror.forceReconcile();
+		this.paused.clear();
+		this.emitStatus();
 	}
 
 	/** Bring back synced files missing from this device, in every mounted space. */
 	restoreMissing(): void {
 		for (const s of this.allSpaces()) s.mirror.restoreMissing();
+		this.paused.clear();
+		this.emitStatus();
 	}
 
 	private get myKey(): string {
@@ -884,7 +900,8 @@ export class SyncEngine {
 			conn,
 			ready: this.root ? (this.root.mirror ? this.root.mirror.isReady : true) : false,
 			busy: all.some((s) => s.mirror.pendingWork > 0),
-			unsent: 0,
+			unsent: all.reduce((n, s) => n + s.space.unsentDocs, 0),
+			paused: all.some((s) => this.paused.has(s.mirror)),
 		};
 	}
 

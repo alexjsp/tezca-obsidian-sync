@@ -6,6 +6,7 @@ import { renderAvatar } from "./avatar";
 import type TezcaPlugin from "../main";
 import { ShareModal } from "./share-modal";
 import { log } from "../core/util";
+import { statusLabel } from "./status";
 
 export class TezcaSettingTab extends PluginSettingTab {
 	constructor(
@@ -76,15 +77,13 @@ export class TezcaSettingTab extends PluginSettingTab {
 		if (!p.engine?.isProfile) meta.createSpan({ cls: "tezca-hero-chip", text: `Vault: ${p.engine?.space?.meta?.name ?? this.app.vault.getName()}` });
 		else meta.createSpan({ cls: "tezca-hero-chip", text: "Guest" });
 		const renderPill = () => {
-			const [text, state] = statusLabel(p);
+			const [text, state] = statusLabel(p.engine?.currentStatus() ?? null);
 			pill.empty();
 			pill.dataset.state = state;
 			pill.createSpan({ cls: "tezca-status-dot" });
 			pill.createSpan({ text });
 		};
 		renderPill();
-		const off = p.engine?.status.on(() => renderPill());
-		this.statusOff = off ?? null;
 		const heroActions = hero.createDiv({ cls: "tezca-hero-actions" });
 		new ButtonComponent(heroActions).setButtonText("Edit profile").onClick(() => p.editProfile(false));
 		new ExtraButtonComponent(heroActions)
@@ -92,6 +91,31 @@ export class TezcaSettingTab extends PluginSettingTab {
 			.setTooltip("Reconnect")
 			.onClick(() => p.engine?.conn.reconnectNow());
 		this.refreshProfile();
+
+		// What needs doing about sync (the safety brake), under the card.
+		const stateEl = containerEl.createDiv();
+		let paused: boolean | null = null;
+		const renderState = () => {
+			const now = !!p.engine?.currentStatus().paused;
+			if (now === paused) return;
+			paused = now;
+			stateEl.empty();
+			if (!now) return;
+			new Setting(stateEl)
+				.setClass("tezca-attention")
+				.setName("Sync is paused")
+				.setDesc(
+					"Many files changed or went missing while Tezca wasn't running, so nothing was overwritten or deleted on your other devices. Restore the missing files to this device, or apply this device's changes and deletions everywhere.",
+				)
+				.addButton((b) => b.setButtonText("Restore missing files").setCta().onClick(() => p.restoreMissing()))
+				.addButton((b) => b.setButtonText("Apply changes…").onClick(() => void p.forceReconcile()));
+		};
+		renderState();
+		const off = p.engine?.status.on(() => {
+			renderPill();
+			renderState();
+		});
+		this.statusOff = off ?? null;
 
 		// ── Devices ──
 		heading(containerEl, "Devices");
@@ -311,14 +335,4 @@ function hostLabel(host: string): string {
 	} catch {
 		return host;
 	}
-}
-
-function statusLabel(p: TezcaPlugin): [string, "ok" | "busy" | "off" | "err"] {
-	const s = p.engine?.currentStatus();
-	if (!s) return ["Stopped", "off"];
-	if (s.conn === "online") return s.ready && !s.busy ? ["Synced", "ok"] : ["Syncing…", "busy"];
-	if (s.conn === "connecting") return ["Connecting…", "busy"];
-	if (s.conn === "unauthorized") return ["Access denied", "err"];
-	if (s.conn === "update-required") return ["Update required", "err"];
-	return ["Offline", "off"];
 }
