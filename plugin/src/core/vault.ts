@@ -41,6 +41,11 @@ export interface VaultAdapter {
 	backup?(path: string, data: string | Uint8Array): Promise<void>;
 	/** Delete safety copies older than `maxAgeMs`. */
 	pruneBackups?(maxAgeMs: number): Promise<void>;
+	/**
+	 * Ids of the community plugins the app has installed right now (enabled or not), or null if
+	 * that isn't known. Tells a plugin uninstalled from a plugin whose files went missing.
+	 */
+	installedPlugins?(): string[] | null;
 }
 
 /** Where local safety copies go: a hidden folder at the vault root (Obsidian and Tezca ignore it). */
@@ -65,7 +70,13 @@ export class MemoryVault implements VaultAdapter {
 	mtimes = new Map<string, number>();
 	/** Safety copies taken by sync (path → content), see `VaultAdapter.backup`. */
 	backups = new Map<string, string | Uint8Array>();
+	/** What `installedPlugins` reports (null: not known). */
+	installed: string[] | null = null;
 	private listeners = new Set<(e: VaultEvent) => void>();
+
+	installedPlugins(): string[] | null {
+		return this.installed;
+	}
 
 	async backup(path: string, data: string | Uint8Array): Promise<void> {
 		let p = backupPath(path);

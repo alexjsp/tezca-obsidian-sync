@@ -86,9 +86,14 @@ export interface DeleteGuards {
 	maxSettings: number;
 	/** …and so are more than this many, when that's over half the settings files this device syncs. */
 	settingsMajorityMin: number;
+	/** A community plugin's code (main.js, manifest.json, styles.css) is only deleted with the plugin. */
+	keepPluginCode: boolean;
 }
 
-export const DEFAULT_DELETE_GUARDS: DeleteGuards = { windowMs: 1000, maxFiles: 50, maxSettings: 10, settingsMajorityMin: 4 };
+export const DEFAULT_DELETE_GUARDS: DeleteGuards = { windowMs: 1000, maxFiles: 50, maxSettings: 10, settingsMajorityMin: 4, keepPluginCode: true };
+
+/** A community plugin's code file in the config folder: "plugins/<id>/main.js" etc. */
+const PLUGIN_CODE = /^plugins\/([^/]+)\/(?:main\.js|manifest\.json|styles\.css)$/;
 
 /** Default blob size cap when the host doesn't say. */
 export const DEFAULT_MAX_BLOB_BYTES = 100 * 1024 * 1024;
@@ -1031,10 +1036,11 @@ export class DiskMirror {
 				}
 			}
 			// A file that can't be read now is left to its reconcile step (which logs and retries it).
-			const decision = await this.peekFile(e, actual ?? vp, base, actual !== undefined).catch((err) => {
+			let decision = await this.peekFile(e, actual ?? vp, base, actual !== undefined).catch((err) => {
 				log.warn(`could not read ${actual ?? vp}`, err);
 				return "none" as const;
 			});
+			if (decision === "delete" && (await this.pluginCodeKept(e))) decision = "none"; // written back, see reconcileBlob
 			if (decision === "overwrite") overwrites++;
 			if (decision === "delete") {
 				deletes++;
@@ -1259,9 +1265,10 @@ export class DiskMirror {
 	private async reconcileBlob(e: Entry, vp: string, base: Baseline | undefined): Promise<void> {
 		if (base && !(await this.vault.exists(vp))) {
 			if (this.removedLocally(vp, e.id)) return; // a local delete/move of it is queued
-			// Deleted while we were not running. A newer remote version beats the delete.
+			// Deleted while we were not running. A newer remote version beats the delete, and a
+			// plugin's code goes only with its plugin (see `pluginCodeKept`): both are written back.
 			if (this.brakeEngaged) return;
-			if (!e.blob || e.blob.hash === base.hash) {
+			if ((!e.blob || e.blob.hash === base.hash) && !(await this.pluginCodeKept(e))) {
 				this.index.tombstone(e.id, LOCAL_ORIGIN, this.confirming);
 				this.dropBaseline(e.id);
 				return;
@@ -1796,6 +1803,8 @@ export class DiskMirror {
 	 * Apply the local deletes collected over the delete window, except:
 	 * - a file that's on disk again by now wasn't deleted (a listing that missed it for a moment, or
 	 *   a delete and re-create): it's left as it is;
+	 * - a plugin's code that went missing while the plugin is still installed is restored
+	 *   (`pluginCodeKept`);
 	 * - too many files at once (`tooMany`) are held, on this device only, until the person applies
 	 *   the deletes ("Apply changes…", `forceReconcile`) or gets the files back (`restoreMissing`).
 	 */
@@ -1809,6 +1818,11 @@ export class DiskMirror {
 			const vp = this.placeOf(e);
 			if (await this.vault.exists(vp)) {
 				if (e.kind !== "folder") this.touch(id);
+				continue;
+			}
+			if (e.kind !== "folder" && (await this.pluginCodeKept(e))) {
+				log.warn(`${vp} went missing but its plugin is still installed: restoring it rather than deleting it everywhere`);
+				this.touch(id);
 				continue;
 			}
 			go.push(e);
@@ -1894,6 +1908,29 @@ export class DiskMirror {
 	/** Are these files, deleted together, more than may be deleted without asking? */
 	private tooMany(files: Entry[]): boolean {
 		return this.tooManyCount(files.length, files.filter((e) => this.isConfigPath(e.path)).length, this.syncedSettings());
+	}
+
+	/**
+	 * Is `e` a community plugin's code (main.js, manifest.json, styles.css) whose plugin is still
+	 * installed? Then the file going missing is a glitch, not an uninstall. Installed means: in the
+	 * app's own list of installed plugins when the vault adapter can tell (an uninstall updates it;
+	 * files vanishing from disk don't); otherwise listed in community-plugins.json, or that file
+	 * can't be read (it may have gone missing in the same glitch).
+	 */
+	private async pluginCodeKept(e: Entry): Promise<boolean> {
+		const cfg = this.opts.config;
+		if (!this.guards.keepPluginCode || !cfg || !e.path.startsWith(cfg.dir + "/")) return false;
+		const m = PLUGIN_CODE.exec(e.path.slice(cfg.dir.length + 1));
+		if (!m) return false;
+		const installed = this.vault.installedPlugins?.() ?? null;
+		if (installed) return installed.includes(m[1]);
+		const text = await this.vault.read(this.toVault(`${cfg.dir}/community-plugins.json`)).catch(() => null);
+		try {
+			const listed: unknown = text === null ? null : JSON.parse(text);
+			return !Array.isArray(listed) || listed.includes(m[1]);
+		} catch {
+			return true;
+		}
 	}
 
 	private async onLocalRename(oldVp: string, newVp: string, kind: "file" | "folder"): Promise<void> {

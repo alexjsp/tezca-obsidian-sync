@@ -145,6 +145,8 @@ describe("a mass delete made on this device", () => {
 		// Nothing was deleted from the index, so nothing anywhere else.
 		expect(tombstones(a)).toBe(0);
 		expect(await has(b, files)).toBe(true);
+		// The plugins are still listed nowhere A can read, so their code was put straight back.
+		for (const id of PLUGINS) expect(await text(a.vault, `.obsidian/plugins/${id}/main.js`)).toBe(files[`.obsidian/plugins/${id}/main.js`]);
 
 		a.engine.restoreMissing();
 		expect(a.engine.currentStatus().paused).toBe(false);
@@ -212,6 +214,52 @@ describe("a mass delete made on this device", () => {
 		expect(tombstones(a)).toBe(0);
 		expect(await has(a, files)).toBe(true);
 		expect(await has(b, files)).toBe(true);
+	});
+});
+
+describe("a plugin's code", () => {
+	const plugin = (id: string) => ["main.js", "manifest.json", "styles.css", "data.json"].map((f) => `.obsidian/plugins/${id}/${f}`);
+
+	it("goes everywhere when the plugin is uninstalled", async () => {
+		const files = settingsFolder();
+		const { a, b } = await pair(files);
+		await a.vault.write(".obsidian/community-plugins.json", JSON.stringify(PLUGINS.filter((p) => p !== "dataview")));
+		await removeAll(a, plugin("dataview"));
+		await eventually(() => hasNone(b, plugin("dataview")), 8000, "B uninstalled it too");
+		await settle(a, b);
+		expect(await hasNone(a, plugin("dataview"))).toBe(true);
+		expect(await text(b.vault, ".obsidian/community-plugins.json")).toBe(JSON.stringify(PLUGINS.filter((p) => p !== "dataview")));
+		for (const d of [a, b]) expect(d.engine.currentStatus()).toMatchObject({ paused: false });
+	});
+
+	it("that goes missing while its plugin is still installed is put back, not deleted everywhere", async () => {
+		const files = settingsFolder();
+		const { a, b } = await pair(files);
+		const main = ".obsidian/plugins/dataview/main.js";
+		await a.vault.remove(main);
+		await a.vault.remove(".obsidian/plugins/dataview/styles.css");
+		await eventually(async () => (await text(a.vault, main)) === files[main], 8000, "A has it back");
+		await settle(a, b);
+		expect(await has(a, files)).toBe(true);
+		expect(await has(b, files)).toBe(true);
+		expect(live(a, main)).toBe(true);
+	});
+
+	it("goes by the app's own list of installed plugins when the vault can tell", async () => {
+		const files = settingsFolder();
+		const { a, b } = await pair(files);
+		const main = ".obsidian/plugins/dataview/main.js";
+		// Disabled (not in community-plugins.json) but still installed: its code going missing is a glitch.
+		a.vault.installed = [...PLUGINS];
+		await a.vault.write(".obsidian/community-plugins.json", JSON.stringify(PLUGINS.filter((p) => p !== "dataview")));
+		await a.vault.remove(main);
+		await eventually(async () => (await text(a.vault, main)) === files[main], 8000, "A has it back");
+		await settle(a, b);
+		expect(await text(b.vault, main)).toBe(files[main]);
+		// Uninstalled: the app no longer lists it.
+		a.vault.installed = PLUGINS.filter((p) => p !== "dataview");
+		await removeAll(a, plugin("dataview"));
+		await eventually(() => hasNone(b, plugin("dataview")), 8000, "B uninstalled it too");
 	});
 });
 

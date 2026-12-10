@@ -66,8 +66,12 @@ async function text(v: MemoryVault, p: string): Promise<string | null> {
 	return b === null ? null : new TextDecoder().decode(b);
 }
 
-/** Delete these files on a device and confirm it (that many at once, the delete guards ask first). */
+/**
+ * Delete these files on a device and confirm it (that many at once, the delete guards ask first).
+ * Its plugins are uninstalled too (or their code would be put back, see the delete guards).
+ */
 async function deleteConfirmed(c: { vault: MemoryVault; engine: SyncEngine }, paths: string[]) {
+	c.vault.installed = [];
 	for (const p of paths) await c.vault.remove(p);
 	await eventually(() => c.engine.currentStatus().paused, 5000, "the deletes held until confirmed");
 	await c.engine.forceReconcile();

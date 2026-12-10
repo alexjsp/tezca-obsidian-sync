@@ -336,6 +336,13 @@ export class ObsidianVault implements VaultAdapter {
 		};
 	}
 
+	installedPlugins(): string[] | null {
+		// Obsidian's list of installed community plugins (not in the public typings): updated when a
+		// plugin is installed or uninstalled, not when its files go missing.
+		const manifests = (this.app as unknown as { plugins?: { manifests?: Record<string, unknown> } }).plugins?.manifests;
+		return manifests ? Object.keys(manifests) : null;
+	}
+
 	private async ensureParent(path: string) {
 		const idx = path.lastIndexOf("/");
 		if (idx <= 0) return;

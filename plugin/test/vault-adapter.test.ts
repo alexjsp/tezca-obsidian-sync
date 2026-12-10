@@ -112,6 +112,13 @@ describe("config folder scan", () => {
 		expect((await scan(v)).map((e) => `${e.type} ${e.path}`)).toEqual(["delete .obsidian/app.json"]);
 	});
 
+	it("knows which community plugins Obsidian has installed, when it can tell", () => {
+		const fs = fakeApp();
+		expect(new ObsidianVault(fs.app, true).installedPlugins()).toBeNull();
+		(fs.app as unknown as { plugins: unknown }).plugins = { manifests: { dataview: {}, calendar: {} } };
+		expect(new ObsidianVault(fs.app, true).installedPlugins()).toEqual(["dataview", "calendar"]);
+	});
+
 	it("a folder removed during the scan is gone, with its files", async () => {
 		const fs = fakeApp();
 		const v = new ObsidianVault(fs.app, true);
