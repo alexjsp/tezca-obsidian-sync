@@ -55,6 +55,8 @@ export interface MirrorOptions {
 /** Default blob size cap when the host doesn't say. */
 export const DEFAULT_MAX_BLOB_BYTES = 100 * 1024 * 1024;
 const BLOB_CONCURRENCY = 4;
+/** How many docs the startup reconcile fetches from the server ahead of the step that needs them. */
+const PREFETCH_AHEAD = 24;
 /** Downloaded blobs waiting to be written are kept up to this many bytes (oldest evicted first). */
 const DOWNLOAD_CACHE_BYTES = 64 * 1024 * 1024;
 
@@ -700,6 +702,7 @@ export class DiskMirror {
 		const allFiles = new Map(diskFiles);
 
 		const plan: (() => Promise<void>)[] = [];
+		const prefetch = new Map<() => Promise<void>, string>(); // step → doc it will wait for
 		let overwrites = 0;
 		let deletes = 0;
 
@@ -751,12 +754,14 @@ export class DiskMirror {
 			});
 			if (decision === "overwrite") overwrites++;
 			if (decision === "delete") deletes++;
-			plan.push(() =>
+			const step = () =>
 				this.reconcileEntry(e, actual ?? vp, base).catch((err) => {
 					if (err instanceof DiskChanged) throw err;
 					this.verifyFailed(e.id, err);
-				}),
-			);
+				});
+			// It will wait for the doc to sync with the server: fetch it ahead (see runPlan).
+			if (isDocKind(e.kind) && (!base || (this.space.heads.get(e.id) ?? 0n) > this.space.localSeq(e.id))) prefetch.set(step, e.id);
+			plan.push(step);
 		}
 
 		// 3. tombstoned entries whose files are still on disk. A file sits where we last put it (its
@@ -808,17 +813,47 @@ export class DiskMirror {
 			});
 			this.brakeEngaged = true;
 		}
-		for (const step of plan) {
-			try {
-				await step();
-			} catch (e) {
-				if (e instanceof DiskChanged) this.touchPath(e.vaultPath);
-				else log.error("reconcile step failed", e);
-			}
-		}
+		await this.runPlan(plan, prefetch);
 		await this.removeVacatedFolders();
 		this.brakeEngaged = false;
 		await this.saveState();
+	}
+
+	/**
+	 * Run the reconcile steps in order. A step that must wait for its doc to sync with the server
+	 * (a note this device has never had, e.g. on a new device) would cost a round trip each: the
+	 * next few such docs are fetched while earlier steps run, so they're ready when their turn comes.
+	 */
+	private async runPlan(plan: (() => Promise<void>)[], prefetch: Map<() => Promise<void>, string>): Promise<void> {
+		const ids = [...prefetch.values()];
+		let started = 0;
+		let done = 0;
+		const held: string[] = [];
+		const pump = () => {
+			for (; started < ids.length && started < done + PREFETCH_AHEAD; started++) {
+				const id = ids[started];
+				held.push(id);
+				void this.space.acquireSynced(id).catch((e) => log.debug("prefetch failed", e));
+			}
+		};
+		try {
+			for (const step of plan) {
+				pump();
+				try {
+					await step();
+				} catch (e) {
+					if (e instanceof DiskChanged) this.touchPath(e.vaultPath);
+					else log.error("reconcile step failed", e);
+				} finally {
+					if (prefetch.has(step)) {
+						done++;
+						this.space.release(held.shift()!);
+					}
+				}
+			}
+		} finally {
+			for (const id of held) this.space.release(id);
+		}
 	}
 
 	private brakeEngaged = false;

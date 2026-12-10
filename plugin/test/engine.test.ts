@@ -232,7 +232,7 @@ describe("sync engine (mock host)", () => {
 
 	it("keeps edits made while the startup reconcile is still running", async () => {
 		const seed: Record<string, string> = {};
-		for (let i = 0; i < 40; i++) seed[`n${String(i).padStart(2, "0")}.md`] = `note ${i}\n`;
+		for (let i = 0; i < 300; i++) seed[`n${String(i).padStart(3, "0")}.md`] = `note ${i}\n`;
 		const { host, id, spaceId, a } = await pair({ a: seed });
 		await converged(a);
 		host.latency = 15; // a slow host keeps the new device's startup reconcile busy
@@ -240,15 +240,15 @@ describe("sync engine (mock host)", () => {
 		const engine = new SyncEngine({ host: "http://mock", identity: id, deviceId: "C", deviceName: "C", spaceId, store: new MemoryStore(), vault, clientVersion: "test", WebSocketImpl: host.WebSocket, http: host.http, startupWaitMs: 3000 });
 		const starting = engine.start();
 		// As soon as the reconcile has written the first note (and isn't done), the user edits it.
-		await eventually(() => vault.files.has("n00.md"), 10_000, "first note written");
+		await eventually(() => vault.files.has("n000.md"), 10_000, "first note written");
 		expect(engine.mirror!.isReady).toBe(false);
-		await vault.userWrite("n00.md", "note 0\ntyped during startup\n");
+		await vault.userWrite("n000.md", "note 0\ntyped during startup\n");
 		await starting;
 		const c = { name: "C", vault, store: new MemoryStore(), engine };
 		clients.push(c);
 		host.latency = 0;
 		await converged(a, c);
-		expect(a.vault.files.get("n00.md")).toBe("note 0\ntyped during startup\n");
+		expect(a.vault.files.get("n000.md")).toBe("note 0\ntyped during startup\n");
 	});
 
 	it("a verify queued before a local delete doesn't bring the file back", async () => {
@@ -535,5 +535,18 @@ describe("startup cost", () => {
 		const other = await startClient(host, id, spaceId, "B");
 		clients.push(other);
 		await eventually(() => other.vault.files.get("a.md") === "one, edited", 8000, "edit reaches B");
+	});
+
+	it("a new device doesn't wait a round trip per note", async () => {
+		const files: Record<string, string> = {};
+		for (let i = 0; i < 200; i++) files[`n${i}.md`] = `note ${i}`;
+		const { host, id, spaceId } = await uploaded(files);
+		host.latency = 25; // 50 ms round trips: one per note would take 10 s
+		const started = Date.now();
+		const b = await startClient(host, id, spaceId, "B");
+		clients.push(b);
+		await eventually(() => b.vault.files.size === 200, 10_000, "all notes");
+		expect(Date.now() - started).toBeLessThan(4000);
+		expect(b.vault.files.get("n199.md")).toBe("note 199");
 	});
 });
