@@ -525,9 +525,12 @@ export default class TezcaPlugin extends Plugin {
 		this.editors?.unbindAll();
 		const e = this.engine;
 		this.engine = null;
-		if (e) await e.stop();
-		this.vaultStore?.close();
-		this.vaultStore = null;
+		try {
+			if (e) await e.stop();
+		} finally {
+			this.vaultStore?.close();
+			this.vaultStore = null;
+		}
 		this.lastStatus = null;
 		this.renderStatus();
 	}

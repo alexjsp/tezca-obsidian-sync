@@ -657,7 +657,9 @@ export class SpaceSync implements SpaceContext {
 		this.stopped = true;
 		for (const off of this.offs) off();
 		this.offs = [];
-		await Promise.all([...this.slots.values()].map(async (s) => (await s.loading).close()));
+		// One note failing to close mustn't keep the rest (and the seq table) from being saved.
+		const closed = await Promise.allSettled([...this.slots.values()].map(async (s) => (await s.loading).close()));
+		for (const r of closed) if (r.status === "rejected") log.warn(`couldn't close a note of ${this.spaceId}`, r.reason);
 		this.slots.clear();
 		await this.saveSeqs();
 	}
@@ -730,7 +732,7 @@ export class SpaceSync implements SpaceContext {
 
 	/** Load (from local store) and subscribe a doc. Callers must `release()` when done. */
 	acquire(docId: string): Promise<DocSync> {
-		let slot = this.slots.get(docId);
+		const slot = this.slots.get(docId);
 		if (slot) {
 			slot.refs++;
 			if (slot.idleTimer) {
@@ -741,12 +743,19 @@ export class SpaceSync implements SpaceContext {
 		}
 		const doc = new DocSync(this, docId);
 		doc.remoteApplied.on(() => this.docApplied.emit(docId));
-		const loading = doc.load().then(() => {
-			if (this.conn.status === "online") doc.connect();
-			return doc;
-		});
-		slot = { doc, refs: 1, idleTimer: null, loading };
-		this.slots.set(docId, slot);
+		const loading = doc.load().then(
+			() => {
+				if (this.conn.status === "online") doc.connect();
+				return doc;
+			},
+			(e) => {
+				// Don't keep the failure: the next acquire tries loading it again.
+				if (this.slots.get(docId) === created) this.slots.delete(docId);
+				throw e;
+			},
+		);
+		const created: DocSlot = { doc, refs: 1, idleTimer: null, loading };
+		this.slots.set(docId, created);
 		return loading;
 	}
 

@@ -358,6 +358,37 @@ describe("presence", () => {
 	});
 });
 
+describe("stopping", () => {
+	it("still disconnects when part of sync fails to shut down", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const a = await startClient(host, id, spaceId, "A");
+		a.engine.mirror!.stop = () => Promise.reject(new Error("vault went away"));
+		await a.engine.stop();
+		expect(a.engine.conn.status).toBe("stopped");
+	});
+
+	it("a space still stops when a note fails to close", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const a = await startClient(host, id, spaceId, "A");
+		clients.push(a);
+		const doc = await a.engine.space!.acquire("note");
+		doc.close = () => Promise.reject(new Error("store closed"));
+		await a.engine.space!.stop();
+	});
+
+	it("a note that failed to load can be opened again", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const store = new MemoryStore();
+		const a = await startClient(host, id, spaceId, "A", new MemoryVault(), store);
+		clients.push(a);
+		const getDoc = store.getDoc.bind(store);
+		store.getDoc = (key) => (key.endsWith("/note") ? Promise.reject(new Error("read failed")) : getDoc(key));
+		await expect(a.engine.space!.acquire("note")).rejects.toThrow("read failed");
+		store.getDoc = getDoc;
+		await expect(a.engine.space!.acquire("note")).resolves.toBeTruthy();
+	});
+});
+
 describe("safety brake", () => {
 	async function massDeleteWhileClosed() {
 		const files: Record<string, string> = {};

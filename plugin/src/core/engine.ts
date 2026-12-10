@@ -855,19 +855,33 @@ export class SyncEngine {
 		for (const s of this.allSpaces()) await s.mirror.idle();
 	}
 
+	/** Stop everything. Never throws: what fails to shut down is logged, and the rest still stops. */
 	async stop(): Promise<void> {
 		this.stopped = true;
-		for (const off of this.offs) off();
-		for (const s of this.allSpaces()) {
-			s.mirror.suspend();
-			await s.mirror.stop();
-			await s.space.stop();
-		}
-		if (this.root && !this.root.mirror) await this.root.space.stop();
-		this.shares.clear();
-		for (const l of this.hosts.values()) {
-			for (const off of l.offs) off();
-			l.conn.stop();
+		const attempt = async (what: string, fn: () => unknown) => {
+			try {
+				await fn();
+			} catch (e) {
+				log.error(`couldn't stop ${what}`, e);
+			}
+		};
+		try {
+			for (const off of this.offs) await attempt("a listener", off);
+			for (const s of this.allSpaces()) {
+				await attempt(`the mirror of ${s.spaceId}`, async () => {
+					s.mirror.suspend();
+					await s.mirror.stop();
+				});
+				await attempt(`space ${s.spaceId}`, () => s.space.stop());
+			}
+			const root = this.root;
+			if (root && !root.mirror) await attempt(`space ${root.spaceId}`, () => root.space.stop());
+		} finally {
+			this.shares.clear();
+			for (const l of this.hosts.values()) {
+				for (const off of l.offs) await attempt("a listener", off);
+				l.conn.stop();
+			}
 		}
 	}
 }
