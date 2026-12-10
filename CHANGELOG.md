@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.6.0 (2026-12-10)
+
+**Server update needed:** this release changes the server too, so update it along with the plugin ([how](https://github.com/alexjsp/tezca-obsidian-sync#updating)).
+
+### Plugin
+
+- Confirm dialogs have a Cancel button, and dialogs work from the keyboard.
+- A person's key looks the same on every screen.
+- Notices say what went wrong and what to do next.
+- A note edited just as its previous edit was confirmed still sends that edit after a restart.
+- A connection that stalls while signing in recovers instead of staying "connecting".
+- Stopping sync always disconnects, even when part of it fails to shut down.
+- A shared folder moved on another device while this one is opening it follows the move instead of being unshared.
+- Stopping sync while a shared folder is still opening no longer leaves it waiting, or shows an error later.
+- A file that can't be written or read no longer stops the rest of the vault syncing.
+- A settings file that can't be read for a moment is no longer deleted on every device.
+- Opening a local note before the synced version arrives no longer overwrites it.
+- A note whose editor fails to connect is no longer held in memory for good.
+- A settings folder that can't be read at startup no longer holds up syncing the rest of the vault.
+- A shared folder moved on another device while this one was closed follows the move instead of being unshared.
+- Following a shared folder moved on another device no longer says a folder was moved into it.
+- Starting up reads each note and attachment once instead of twice.
+- The first start after uploading a vault no longer loads every note.
+- A new device's first sync no longer waits a round trip per note.
+- Notes and the vault index are saved to local storage only when they changed.
+- Large attachments sync one at a time, so they no longer pile up in memory.
+- Plugin description says what it does, and names its author.
+- Edits from a long offline session sync even when they add up to more than one push holds.
+- A note change the server refuses is kept as a conflict copy, and the note syncs again.
+- Tezca calls it a server everywhere, not a host.
+- Names and initials on light colours are drawn in black, so they stay readable.
+- A burst of sync notices shows as one summary, and a conflict notice opens its copy.
+- Sync paused by the safety brake shows in the status bar and settings, with its two ways out.
+- Closing the recovery key unsaved at setup asks first, and Tezca reminds you until you save it.
+- A device missing its key says so in settings and the status bar, with ways to restore it.
+- Making someone an owner of a shared folder asks first, and guests are told who can invite.
+- The setup screen links to how to set up a server.
+- Tezca now needs Obsidian 1.15.1 or later, the version it's tested on.
+- Tezca only installs a shared folder's recommended plugins if you allow it in settings.
+- Turning on "Community plugin code" in settings sync asks first, explaining that it runs code from your other devices.
+- Sharing a folder no longer leaves a "name (abcdef)" copy of each of its files on your other devices.
+- Moving a shared folder, or a folder into or out of one, no longer shows a notice for every file inside it.
+- Different sync messages arriving together are each shown, instead of folded into "N updates about your files".
+
+### Server
+
+- Only a published release moves the server image's latest tag, and the server logs its version.
+- Server pages name the plugin as Obsidian lists it, and say where to find the claim log.
+- An attachment whose stored copy went missing on the server is uploaded again by the next device that has it.
+- A change sent just as someone loses edit access is refused instead of stored.
+- A database read error no longer gives a device an incomplete list of its folders or their members.
+- An unexpected error while handling a note can no longer leave that note stuck on the server.
+- Stopping the server lets connected devices finish what they were sending first.
+- Lots of devices reconnecting at once, such as after a server restart, no longer hold up everyone else's changes.
+- A used or wrong claim link explains itself instead of a bare 404.
+
 ## 0.5.0 (2026-12-03)
 
 **Server update needed:** this release changes the server too, so update it along with the plugin ([how](https://github.com/alexjsp/tezca-obsidian-sync#updating)).
