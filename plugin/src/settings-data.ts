@@ -12,6 +12,8 @@ export interface TezcaSettings {
 	debug: boolean;
 	/** Which parts of the config folder sync from this device (all off by default). */
 	configSync: ConfigCategories;
+	/** Shared folders' recommended plugins can be installed and turned on from Tezca (off by default: Tezca only lists them). */
+	installRecommendedPlugins: boolean;
 	/** The first-run profile screen has been shown on this device. */
 	profileAsked: boolean;
 	/** A picture chosen before sync was set up, published once it starts. */
@@ -34,6 +36,7 @@ export const DEFAULT_SETTINGS: TezcaSettings = {
 	hostRole: "",
 	debug: false,
 	configSync: { ...NO_CONFIG },
+	installRecommendedPlugins: false,
 	profileAsked: false,
 	pendingAvatar: "",
 	recoveryKeySaved: true,

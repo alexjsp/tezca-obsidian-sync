@@ -1,5 +1,7 @@
 // Installing community plugins a shared folder recommends, through Obsidian's own installer
-// (the same one Settings → Community plugins uses, with its checks for blocked plugins).
+// (the same one Settings → Community plugins uses, with its checks for blocked plugins). Only
+// when the person turned on "Allow shared folders to install recommended plugins"; otherwise
+// Tezca just lists them, with links to Obsidian's community plugin browser.
 import { requestUrl, type App, type PluginManifest } from "obsidian";
 import type { RecommendedPlugin } from "../core/engine";
 
@@ -32,7 +34,14 @@ export class PluginInstaller {
 	constructor(
 		private readonly app: App,
 		private readonly ownId: string,
+		/** The person allowed Tezca to install recommended plugins (a setting, off by default). */
+		private readonly allowed: () => boolean,
 	) {}
+
+	/** Tezca may install and enable recommended plugins on this device. */
+	get canInstall(): boolean {
+		return this.allowed();
+	}
 
 	private get plugins(): PluginManager {
 		return (this.app as unknown as { plugins: PluginManager }).plugins;
@@ -73,13 +82,20 @@ export class PluginInstaller {
 		return (await requestUrl({ url: `https://raw.githubusercontent.com/${repo}/HEAD/manifest.json` })).json as PluginManifest;
 	}
 
+	/** Turn community plugins on (leave Restricted mode). Only after the person confirmed it. */
+	async turnOnCommunityPlugins(): Promise<void> {
+		await this.plugins.setEnable(true);
+	}
+
 	/**
-	 * Install (if missing) and enable a plugin. Throws with a user-facing message if it isn't in
-	 * the community directory or Obsidian refuses it.
+	 * Install (if missing) and enable a plugin. Throws with a user-facing message if installing
+	 * isn't allowed, community plugins are off, it isn't in the community directory or Obsidian
+	 * refuses it.
 	 */
 	async installAndEnable(p: RecommendedPlugin): Promise<void> {
 		const pm = this.plugins;
-		if (this.restricted) await pm.setEnable(true);
+		if (!this.canInstall) throw new Error(`Installing recommended plugins is turned off in Tezca's settings, so ${p.name} wasn't installed.`);
+		if (this.restricted) throw new Error(`Community plugins are turned off in this vault, so ${p.name} wasn't installed.`);
 		if (!pm.manifests[p.id]) {
 			const repo = (await this.directoryEntry(p.id))?.repo;
 			if (!repo) throw new Error(`${p.id} isn't in Obsidian's community plugin directory, so it has to be installed by hand.`);

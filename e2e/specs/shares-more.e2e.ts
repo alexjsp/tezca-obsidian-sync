@@ -82,10 +82,12 @@ describe("shares: more", function () {
 	});
 
 	it("a view-only invite makes Bob a viewer from the start (and offers the recommended plugins)", async function () {
-		// Bob's device can't download from GitHub in a test: stand in for the directory lookup
-		// and Obsidian's download, and install the files the way Obsidian would.
+		// Bob allows shared folders to install their recommended plugins (off by default). His
+		// device can't download from GitHub in a test: stand in for the directory lookup and
+		// Obsidian's download, and install the files the way Obsidian would.
 		await bob.exec(
 			({ app, plugins }, manifest, mainJs) => {
+				plugins.tezcaSync.settings.installRecommendedPlugins = true;
 				const inst = plugins.tezcaSync.installer;
 				inst.directoryEntry = async (id: string) => ({ id, name: manifest.name, author: manifest.author, repo: "someone/garden-helper" });
 				inst.remoteManifest = async () => manifest;

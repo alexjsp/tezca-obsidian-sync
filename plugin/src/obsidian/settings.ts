@@ -209,6 +209,17 @@ export class TezcaSettingTab extends PluginSettingTab {
 					.onClick(() => new ShareModal(this.app, p.engine!, m.spaceId, p.installer).open()),
 			);
 		}
+		new Setting(containerEl)
+			.setName("Allow shared folders to install recommended plugins")
+			.setDesc(
+				"When you choose to, Tezca downloads the community plugins a shared folder recommends from Obsidian's community plugin list, and installs and turns them on. When this is off, Tezca only lists them, for you to install yourself.",
+			)
+			.addToggle((t) =>
+				t.setValue(p.settings.installRecommendedPlugins).onChange(async (v) => {
+					p.settings.installRecommendedPlugins = v;
+					await p.saveSettings();
+				}),
+			);
 
 		// ── Settings sync ──
 		if (!p.engine?.isProfile) {

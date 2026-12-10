@@ -18,6 +18,11 @@ describe("settingsFrom", () => {
 		expect(settingsFrom({ recoveryKeySaved: true }).recoveryKeySaved).toBe(true);
 	});
 
+	it("only lets shared folders install recommended plugins once turned on", () => {
+		expect(settingsFrom({ host: "https://h", spaceId: "s1" }).installRecommendedPlugins).toBe(false);
+		expect(settingsFrom({ installRecommendedPlugins: true }).installRecommendedPlugins).toBe(true);
+	});
+
 	it("fills in settings-sync categories added since the data was saved", () => {
 		const s = settingsFrom({ configSync: { core: true } });
 		expect(s.configSync).toEqual({ ...DEFAULT_SETTINGS.configSync, core: true });

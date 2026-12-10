@@ -88,7 +88,7 @@ export default class TezcaPlugin extends Plugin {
 		await this.loadSettings();
 		log.level = this.settings.debug ? "debug" : "info";
 
-		this.installer = new PluginInstaller(this.app, this.manifest.id);
+		this.installer = new PluginInstaller(this.app, this.manifest.id, () => this.settings.installRecommendedPlugins);
 		this.editors = new EditorBindings(
 			() => this.engine,
 			() => ({

@@ -151,7 +151,7 @@ export class ShareModal extends Modal {
 			)
 			.then((s) => {
 				if (missing.length)
-					s.addButton((b) => b.setButtonText("Install…").onClick(() => new InstallRecommendedModal(this.app, name, this.installer, recommended).open()));
+					s.addButton((b) => b.setButtonText(this.installer.canInstall ? "Install…" : "View…").onClick(() => new InstallRecommendedModal(this.app, name, this.installer, recommended).open()));
 				if (this.engine.roleIn(this.spaceId) !== "viewer")
 					s.addButton((b) =>
 						b.setButtonText("Choose…").onClick(() =>
