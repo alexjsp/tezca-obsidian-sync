@@ -1,6 +1,6 @@
 import { App, ButtonComponent, ExtraButtonComponent, Notice, PluginSettingTab, Setting, setIcon } from "obsidian";
 import { confirm, copyText } from "./modals";
-import { b64u, fromB64u, hex } from "../core/crypto";
+import { b64u, fromB64u, keyFingerprint } from "../core/crypto";
 import type { HostUser } from "../core/setup";
 import { renderAvatar } from "./avatar";
 import type TezcaPlugin from "../main";
@@ -55,7 +55,7 @@ export class TezcaSettingTab extends PluginSettingTab {
 			});
 			const actions = body.createDiv({ cls: "tezca-hero-actions" });
 			new ButtonComponent(actions).setButtonText("Paste link").setCta().onClick(() => void p.setupFromLinkOrCode());
-			new ButtonComponent(actions).setButtonText("Restore").onClick(() => void p.restoreFromPhrase());
+			new ButtonComponent(actions).setButtonText("Restore with recovery key").onClick(() => void p.restoreFromPhrase());
 			body.createDiv({
 				cls: "tezca-hero-note",
 				text: "Paste a claim link from your new host, an invite link, or a pairing link from another of your devices. Restore uses your recovery key.",
@@ -192,12 +192,12 @@ export class TezcaSettingTab extends PluginSettingTab {
 		const fp = p.identityFingerprint();
 		if (fp) {
 			const idRow = new Setting(containerEl).setName("Identity key").setDesc("Identifies you to hosts and to the people you share with.");
-			idRow.controlEl.createEl("code", { cls: "tezca-key", text: fp.match(/.{1,4}/g)!.join(" ") });
+			idRow.controlEl.createEl("code", { cls: "tezca-key", text: fp });
 			idRow.addExtraButton((b) =>
 				b
 					.setIcon("copy")
 					.setTooltip("Copy")
-					.onClick(async () => new Notice((await copyText(fp, containerEl)) ? "Copied" : "Couldn't copy")),
+					.onClick(async () => new Notice((await copyText(fp.replace(/ /g, ""), containerEl)) ? "Copied" : "Couldn't copy")),
 			);
 		}
 		new Setting(containerEl).setName("Debug logging").setDesc("More detail in the developer console, for reporting problems.").addToggle((t) =>
@@ -227,7 +227,7 @@ export class TezcaSettingTab extends PluginSettingTab {
 		const names = p.engine.knownNames();
 		const me = b64u(p.identity.signPk);
 		for (const u of users) {
-			const key = hex(fromB64u(u.sign_pk)).slice(0, 16).match(/.{4}/g)!.join(" ");
+			const key = keyFingerprint(fromB64u(u.sign_pk));
 			const isMe = u.sign_pk === me;
 			const name = isMe ? `${p.settings.displayName || "You"} (you)` : names.get(u.sign_pk) ?? `Key ${key}`;
 			const row = new Setting(el).setName(name).setDesc([u.role[0].toUpperCase() + u.role.slice(1), names.has(u.sign_pk) || isMe ? `key ${key}` : "", `joined ${new Date(u.created_at * 1000).toLocaleDateString()}`].filter(Boolean).join(" · "));
@@ -248,6 +248,7 @@ export class TezcaSettingTab extends PluginSettingTab {
 							`Remove ${name} from this host?`,
 							"All of their devices lose access straight away. Their own synced vaults stay on the host but can't be opened by them any more. Shared folders of yours they were in get a new key, so they can't read anything written from now on (they keep what they already have).",
 							"Remove",
+							true,
 						);
 						if (!ok) return;
 						try {

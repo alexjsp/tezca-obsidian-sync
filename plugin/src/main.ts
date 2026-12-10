@@ -10,7 +10,7 @@ import {
 	randomBytes,
 	recoveryKey,
 	seedFromRecovery,
-	hex,
+	keyFingerprint,
 	type Identity,
 } from "./core/crypto";
 import { NO_CONFIG, anyConfig, type ConfigCategories } from "./core/config-sync";
@@ -809,7 +809,7 @@ export default class TezcaPlugin extends Plugin {
 				spaceId = acct.profile!.spaceId;
 			} else {
 				// Always let the user see and choose the synced vault (a pairing link only suggests one).
-				const fp = hex(id.signPk).slice(0, 16).match(/.{4}/g)!.join(" ");
+				const fp = keyFingerprint(id.signPk);
 				const choices = acct.roots
 					.sort((a, b) => (a.spaceId === preselectSpace ? -1 : b.spaceId === preselectSpace ? 1 : 0))
 					.map((s) => {
@@ -827,7 +827,7 @@ export default class TezcaPlugin extends Plugin {
 				choices.push({ label: `New synced vault "${this.app.vault.getName()}"`, detail: "Upload this vault as a new synced vault", value: "", cta: false });
 				const picked =
 					choices.length > 1
-						? await choose(this.app, "Choose a synced vault", `Account ${fp} on ${hostName(host)}. Which of its synced vaults should this Obsidian vault use? (The account key is shown in Tezca's settings on your other devices, under Advanced.)`, choices)
+						? await choose(this.app, "Choose a synced vault", `Account ${fp} on ${hostName(host)}. Which of its synced vaults should this Obsidian vault use? (The identity key is shown in Tezca's settings on your other devices, under Advanced.)`, choices)
 						: "";
 				if (picked === null) return;
 				spaceId = picked || (await createRootSpace(conn, id, this.app.vault.getName())).spaceId;
@@ -956,7 +956,7 @@ export default class TezcaPlugin extends Plugin {
 	}
 
 	identityFingerprint(): string {
-		return this.identity ? hex(this.identity.signPk).slice(0, 16) : "";
+		return this.identity ? keyFingerprint(this.identity.signPk) : "";
 	}
 }
 

@@ -48,6 +48,11 @@ export function hex(bytes: Uint8Array): string {
 	return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** How a signing key is shown to people, the same on every screen: "1a2b 3c4d 5e6f 7a8b". */
+export function keyFingerprint(signPk: Uint8Array): string {
+	return hex(signPk.subarray(0, 8)).match(/.{4}/g)!.join(" ");
+}
+
 export function fromHex(h: string): Uint8Array {
 	const out = new Uint8Array(h.length / 2);
 	for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16);

@@ -1,7 +1,7 @@
 // Shared-folder management: members and roles, invites, leaving.
 import { App, Modal, Notice, Setting } from "obsidian";
 import type { SyncEngine } from "../core/engine";
-import { b64u, fingerprint } from "../core/crypto";
+import { keyFingerprint } from "../core/crypto";
 import type { ShareInviteInfo, ShareRole } from "../core/setup";
 import { SpaceRole } from "../proto/tezca/v1/sync_pb";
 import { LinkModal, confirm } from "./modals";
@@ -10,10 +10,6 @@ import { ChooseRecommendedModal, InstallRecommendedModal } from "./recommended-p
 import { renderAvatar } from "./avatar";
 
 const ROLE: Record<number, ShareRole> = { [SpaceRole.OWNER]: "owner", [SpaceRole.EDITOR]: "editor", [SpaceRole.VIEWER]: "viewer" };
-
-function shortKey(pk: Uint8Array): string {
-	return fingerprint(b64u(pk)).slice(0, 8);
-}
 
 export class ShareModal extends Modal {
 	private off: (() => void) | null = null;
@@ -57,11 +53,11 @@ export class ShareModal extends Modal {
 
 		contentEl.createEl("h4", { text: "Members" });
 		for (const m of this.engine.members(this.spaceId)) {
-			const label = `${m.name ?? `Member ${shortKey(m.signPk)}`}${m.isMe ? " (you)" : ""}`;
+			const key = keyFingerprint(m.signPk);
+			const label = `${m.name ?? `Member ${key}`}${m.isMe ? " (you)" : ""}`;
 			// Names come from each member's profile in the shared folder; viewers can't write there.
 			const unnamed = m.role === SpaceRole.VIEWER ? "View-only members' names aren't shown" : "Hasn't opened the shared folder yet";
-			const s = new Setting(contentEl).setName(label).setDesc(m.name ? `Key ${shortKey(m.signPk)}` : `${unnamed} · key ${shortKey(m.signPk)}`);
-			if (m.color) s.nameEl.style.color = m.color;
+			const s = new Setting(contentEl).setName(label).setDesc(m.name ? `Key ${key}` : `${unnamed} · key ${key}`);
 			renderAvatar(s.nameEl.createSpan({ prepend: true } as never), { name: m.name ?? "?", color: m.color ?? "var(--text-faint)", avatar: m.avatar });
 			if (isOwner && !m.isMe) {
 				s.addDropdown((d) =>
@@ -88,6 +84,7 @@ export class ShareModal extends Modal {
 								`Remove ${label}?`,
 								"They keep the copy they already have, but can't see any new changes. The folder's key is replaced so they can't read anything written from now on.",
 								"Remove",
+								true,
 							);
 							if (!ok) return;
 							try {
@@ -98,14 +95,17 @@ export class ShareModal extends Modal {
 							}
 						}),
 				);
-			} else s.addText((t) => t.setValue(ROLE[m.role] ?? "").setDisabled(true));
+			} else {
+				const role = ROLE[m.role];
+				if (role) s.controlEl.createSpan({ cls: `tezca-role tezca-role-${role}`, text: role[0].toUpperCase() + role.slice(1) });
+			}
 		}
 
 		if (isOwner) {
 			contentEl.createEl("h4", { text: "Invite someone" });
 			contentEl.createEl("p", {
 				cls: "setting-item-description",
-				text: "Invites are single-use links that expire after 7 days. The person needs an account on this host (an admin can invite them from Tezca's settings).",
+				text: "Invites are single-use links that expire after 7 days. People without an account here join as guests: only this folder syncs for them.",
 			});
 			new Setting(contentEl)
 				.setName("Create an invite link")
@@ -154,7 +154,7 @@ export class ShareModal extends Modal {
 					.setButtonText("Leave")
 					.setWarning()
 					.onClick(async () => {
-						if (!(await confirm(this.app, `Leave "${name}"?`, "The files stay in your vault as private files. You'd need a new invite to rejoin.", "Leave"))) return;
+						if (!(await confirm(this.app, `Leave "${name}"?`, "The files stay in your vault as private files. You'd need a new invite to rejoin.", "Leave", true))) return;
 						try {
 							await this.engine.leaveShare(this.spaceId);
 							new Notice(`You left "${name}"`);

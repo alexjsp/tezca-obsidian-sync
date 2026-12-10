@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-	ad, fromHex, hex, identityFromSeed, newSpaceKey, open, recoveryPhrase, seal, seedFromRecoveryPhrase,
+	ad, fromHex, hex, identityFromSeed, keyFingerprint, newSpaceKey, open, recoveryPhrase, seal, seedFromRecoveryPhrase,
 	sigInput, sigMsg, u32, u64, unwrapKey, verify, wrapKey, randomBytes, sealPairing, openPairing,
 } from "../src/core/crypto";
 
@@ -14,6 +14,10 @@ describe("crypto", () => {
 		expect(hex(id.boxPk)).toBe(vectors.box_pk_hex);
 		expect(recoveryPhrase(id.seed)).toBe(vectors.recovery_phrase);
 		expect(hex(seedFromRecoveryPhrase(vectors.recovery_phrase.toUpperCase()))).toBe(vectors.seed_hex);
+	});
+
+	it("shows a signing key as its first 16 hex digits in groups of four", () => {
+		expect(keyFingerprint(fromHex("0123456789abcdef" + "ff".repeat(24)))).toBe("0123 4567 89ab cdef");
 	});
 
 	it("matches golden sigInput vectors and signatures verify", () => {
