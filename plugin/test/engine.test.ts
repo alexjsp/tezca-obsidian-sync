@@ -466,3 +466,40 @@ describe("local safety copies", () => {
 		expect(copies[0][1]).toBe(long + "One more line.\n");
 	});
 });
+
+describe("startup cost", () => {
+	/** Counts reads per path. */
+	class CountingVault extends MemoryVault {
+		reads = new Map<string, number>();
+		private count(p: string) {
+			this.reads.set(p, (this.reads.get(p) ?? 0) + 1);
+		}
+		async read(p: string) {
+			this.count(p);
+			return super.read(p);
+		}
+		async readBinary(p: string) {
+			this.count(p);
+			return super.readBinary(p);
+		}
+	}
+
+	it("a restart reads each unchanged file once", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const v = new CountingVault();
+		v.files.set("a.md", "one");
+		v.files.set("b.md", "two");
+		v.files.set("img.png", new Uint8Array([1, 2, 3]));
+		const store = new MemoryStore();
+		for (let i = 0; i < 2; i++) {
+			const c = await startClient(host, id, spaceId, "A", v, store);
+			await c.engine.idle();
+			await c.engine.stop();
+		}
+		v.reads.clear();
+		const c = await startClient(host, id, spaceId, "A", v, store);
+		clients.push(c);
+		await c.engine.idle();
+		expect(Object.fromEntries([...v.reads].filter(([p]) => !p.startsWith(".")))).toEqual({ "a.md": 1, "b.md": 1, "img.png": 1 });
+	});
+});

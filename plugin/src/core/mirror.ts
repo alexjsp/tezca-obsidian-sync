@@ -351,6 +351,25 @@ export class DiskMirror {
 		return t === null ? null : fingerprint(t);
 	}
 
+	/**
+	 * Disk fingerprints the startup reconcile took while planning (canonical vault path → hash), so
+	 * its steps needn't read each file again. Only hashes are kept, never contents. Anything this
+	 * mirror does to a path drops its entry; edits by others arrive as vault events, which are
+	 * handled after the reconcile.
+	 */
+	private peeked = new Map<string, string>();
+
+	private takePeek(vp: string): string | undefined {
+		const k = canonicalPath(vp);
+		const h = this.peeked.get(k);
+		this.peeked.delete(k);
+		return h;
+	}
+
+	private forgetPeek(...vps: string[]) {
+		if (this.peeked.size) for (const vp of vps) this.peeked.delete(canonicalPath(vp));
+	}
+
 	/** Vault paths whose file uses "\r\n" line breaks (kept when sync rewrites the file). */
 	private crlf = new Set<string>();
 
@@ -480,6 +499,7 @@ export class DiskMirror {
 		// Overwriting a file in a way that loses much of it: keep the old text locally first.
 		if (typeof expected === "string" && normalizeEol(expected) !== text && expected.trim() && retained(expected, text) < BACKUP_RETAINED_BELOW)
 			await this.backup(vaultPath, expected);
+		this.forgetPeek(vaultPath);
 		const list = this.expectedWrites.get(vaultPath) ?? [];
 		list.push(fingerprint(text));
 		if (list.length > 8) list.shift();
@@ -491,6 +511,7 @@ export class DiskMirror {
 	private async selfWriteBinary(vaultPath: string, data: Uint8Array, expected?: string | null) {
 		if (expected !== undefined && (await this.diskHash(vaultPath, "blob")) !== expected) throw new DiskChanged(vaultPath);
 		await this.backupConfig(vaultPath, data);
+		this.forgetPeek(vaultPath);
 		const list = this.expectedWrites.get(vaultPath) ?? [];
 		list.push(bytesFingerprint(data));
 		if (list.length > 8) list.shift();
@@ -515,6 +536,7 @@ export class DiskMirror {
 	private async selfRemove(vaultPath: string) {
 		await this.backupConfig(vaultPath, null); // settings files are deleted outright, not trashed
 		this.expectedDeletes.add(vaultPath);
+		this.forgetPeek(vaultPath);
 		try {
 			await this.vault.remove(vaultPath);
 		} catch (e) {
@@ -525,6 +547,7 @@ export class DiskMirror {
 
 	private async selfRename(from: string, to: string) {
 		this.expectedRenames.set(to, from);
+		this.forgetPeek(from, to);
 		try {
 			await this.vault.rename(from, to);
 		} catch (e) {
@@ -625,6 +648,14 @@ export class DiskMirror {
 	}
 
 	private async reconcileAll(force = false): Promise<void> {
+		try {
+			await this.reconcilePlan(force);
+		} finally {
+			this.peeked.clear();
+		}
+	}
+
+	private async reconcilePlan(force: boolean): Promise<void> {
 		// 1. deterministic resolution of path collisions in the index
 		this.resolveCollisions();
 		const disk = await this.vault.list();
@@ -849,12 +880,10 @@ export class DiskMirror {
 	private async peekFile(e: Entry, vp: string, base: Baseline | undefined, onDisk: boolean): Promise<"none" | "overwrite" | "delete"> {
 		if (!onDisk) return base ? "delete" : "none";
 		if (!base) return "none";
-		if (e.kind === "blob") {
-			const dh = await this.diskHash(vp, "blob");
-			return dh === base.hash && e.blob && e.blob.hash !== base.hash ? "overwrite" : "none";
-		}
-		const d = await this.readText(vp);
-		if (d === null || fingerprint(d) !== base.hash) return "none";
+		const dh = await this.diskHash(vp, e.kind);
+		if (dh !== null) this.peeked.set(canonicalPath(vp), dh); // this entry's step reuses it
+		if (e.kind === "blob") return dh === base.hash && e.blob && e.blob.hash !== base.hash ? "overwrite" : "none";
+		if (dh !== base.hash) return "none";
 		const seq = this.space.localSeq(e.id);
 		const head = this.space.heads.get(e.id) ?? seq;
 		return head > seq ? "overwrite" : "none";
@@ -884,8 +913,8 @@ export class DiskMirror {
 	private async reconcileFile(e: Entry, vp: string, base: Baseline | undefined): Promise<void> {
 		const stale = (this.space.heads.get(e.id) ?? 0n) > this.space.localSeq(e.id);
 		if (base && !stale && base.path === e.path) {
-			const d0 = await this.readText(vp);
-			if (d0 !== null && fingerprint(d0) === base.hash && base.seq === this.space.localSeq(e.id).toString() && !this.space.isLoaded(e.id)) {
+			const dh0 = this.takePeek(vp) ?? (await this.diskHash(vp, e.kind));
+			if (dh0 === base.hash && base.seq === this.space.localSeq(e.id).toString() && !this.space.isLoaded(e.id)) {
 				// Disk unchanged since last sync and no newer remote state: nothing to do.
 				return;
 			}
@@ -1725,6 +1754,7 @@ export class DiskMirror {
 				const copy = await this.siblingPath(oldVp, `edited on ${this.opts.deviceName}`);
 				void this.enqueue(async () => {
 					if (!(await this.vault.exists(oldVp)) || (await this.vault.exists(copy))) return;
+					this.forgetPeek(oldVp, copy);
 					await this.vault.rename(oldVp, copy); // not a self-rename: the event imports it
 					this.notices.emit({
 						kind: "conflict",
@@ -1845,11 +1875,23 @@ export class DiskMirror {
 		const base = await this.locate(e);
 		if (base === false) return;
 		const C = e.blob ?? null;
-		const D = await this.vault.readBinary(vp);
-		const dh = D ? bytesFingerprint(D) : null;
+		// The startup reconcile may already know the file's hash; its bytes are then read only if needed.
+		let D: Uint8Array | null | undefined;
+		let dh = this.takePeek(vp) ?? null;
+		if (dh === null) {
+			D = await this.vault.readBinary(vp);
+			dh = D ? bytesFingerprint(D) : null;
+		}
+		const bytes = async (): Promise<Uint8Array> => {
+			if (D === undefined) {
+				D = await this.vault.readBinary(vp);
+				if (!D || bytesFingerprint(D) !== dh) throw new DiskChanged(vp);
+			}
+			return D!;
+		};
 		if (!C) {
 			// First upload still pending: ours (we have the baseline) or another device's.
-			if (D && base && !this.readOnly) await this.commitLocalBlob(e, D, dh!);
+			if (dh !== null && base && !this.readOnly) await this.commitLocalBlob(e, await bytes(), dh);
 			return;
 		}
 		if (dh === C.hash) {
@@ -1857,21 +1899,21 @@ export class DiskMirror {
 			this.uploaded.delete(dh);
 			return;
 		}
-		if (D === null) {
+		if (dh === null) {
 			if (this.removedLocally(vp)) return; // a local delete/move of this file is queued
 			await this.writeRemoteBlob(e, C, null);
 			return;
 		}
 		if (this.readOnly) {
 			if (!this.downloaded.has(C.id)) return this.startDownload(e.id, C);
-			if (dh !== base?.hash) await this.writeConflictCopyBinary(vp, D, "This shared folder is view-only for you");
+			if (dh !== base?.hash) await this.writeConflictCopyBinary(vp, await bytes(), "This shared folder is view-only for you");
 			await this.writeRemoteBlob(e, C, dh);
 			return;
 		}
 		if (!base) {
 			// A different local file sat at this path: keep it as a conflict copy.
 			if (!this.downloaded.has(C.id)) return this.startDownload(e.id, C);
-			await this.writeConflictCopyBinary(vp, D, "A different local file existed at this path");
+			await this.writeConflictCopyBinary(vp, await bytes(), "A different local file existed at this path");
 			await this.writeRemoteBlob(e, C, dh);
 			return;
 		}
@@ -1881,18 +1923,18 @@ export class DiskMirror {
 			const known = (e.prev ?? []).some((r) => r.hash === dh);
 			if (!known) {
 				if (!this.downloaded.has(C.id)) return this.startDownload(e.id, C);
-				await this.writeConflictCopyBinary(vp, D, "This file was changed on another device too");
+				await this.writeConflictCopyBinary(vp, await bytes(), "This file was changed on another device too");
 			}
 			await this.writeRemoteBlob(e, C, dh);
 			return;
 		}
 		if (C.hash === base.hash) {
-			await this.commitLocalBlob(e, D, dh!); // local edit
+			await this.commitLocalBlob(e, await bytes(), dh); // local edit
 			return;
 		}
 		// Changed on both sides: last writer wins; keep ours locally.
 		if (!this.downloaded.has(C.id)) return this.startDownload(e.id, C);
-		await this.writeConflictCopyBinary(vp, D, "This file was changed on another device too");
+		await this.writeConflictCopyBinary(vp, await bytes(), "This file was changed on another device too");
 		await this.writeRemoteBlob(e, C, dh);
 	}
 
