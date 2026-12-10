@@ -400,6 +400,7 @@ export class SyncEngine {
 			// Left (or lost) for good: a later join starts afresh, rather than reading the old mount's
 			// state as "its folder was deleted while closed" and unmounting again.
 			await this.opts.store.delete(`mirror/${spaceId}`);
+			await this.opts.store.delete(`mountPath/${spaceId}`);
 			// The folder's files become private files again.
 			if (this.root?.mirror && (await this.opts.vault.exists(sh.mount))) await this.root.mirror.rescan(sh.mount);
 		}
@@ -434,10 +435,16 @@ export class SyncEngine {
 				m = now;
 			}
 			if (!fresh && !(await this.opts.vault.exists(m.path))) {
+				// Moved on another device while we weren't running: move the folder here too.
+				const last = await this.opts.store.get<string>(`mountPath/${m.spaceId}`);
+				if (last !== undefined && last !== m.path) await this.followMount(last, m.path);
+			}
+			if (!fresh && !(await this.opts.vault.exists(m.path))) {
 				// The mount folder was deleted while we weren't running: that unmounts the share
 				// here (as it would live), it must not delete the share's files for everyone.
 				this.mounts?.remove(m.spaceId, LOCAL_ORIGIN);
 				await this.opts.store.delete(`mirror/${m.spaceId}`);
+				await this.opts.store.delete(`mountPath/${m.spaceId}`);
 				this.notices.emit({ kind: "preserved", message: `The shared folder "${m.path}" was removed from this vault. Other members still have it; open its invite again to re-add it.` });
 				return;
 			}
@@ -472,6 +479,8 @@ export class SyncEngine {
 				return;
 			}
 			this.shares.set(m.spaceId, { spaceId: m.spaceId, host: l.host, mount: m.path, space, mirror });
+			// Where its folder is here, to follow a move made elsewhere while we're closed.
+			await this.opts.store.put(`mountPath/${m.spaceId}`, m.path);
 			await mirror.initialReconcile();
 			this.writeProfile(space);
 			log.info(`share ${m.spaceId} mounted at ${m.path} from ${l.host}`);

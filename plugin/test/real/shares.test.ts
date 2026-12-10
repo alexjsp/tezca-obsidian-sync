@@ -322,4 +322,30 @@ describe("shared folders (real server)", () => {
 			await b2.vault.userWrite("Work/Proj/a.md", "A2");
 			await eventually(() => text(a1, "Work/Proj/a.md") === "A2", 10_000, "still syncing after the move");
 		});
+
+	it("a shared folder moved elsewhere while this device was closed follows the move (and stays shared)", async () => {
+		const alex = await claimAdmin(server, "Alex");
+		const a1 = await device(alex, "a1", { "Proj/a.md": "A" });
+		const a2 = await device(alex, "a2");
+		const spaceId = await a1.engine.shareFolder("Proj", "Proj");
+		await eventually(() => a2.engine.shares.has(spaceId) && text(a2, "Proj/a.md") === "A", 10_000, "a2 mounted");
+		await idle(a1, a2);
+		await a2.engine.stop();
+		devices = devices.filter((d) => d !== a2);
+
+		await a1.vault.rename("Proj", "Work/Proj");
+		await eventually(() => a1.engine.shares.get(spaceId)?.mount === "Work/Proj", 10_000, "a1 remounted");
+		await idle(a1);
+
+		const b2 = await startDevice(server, alex, "a2", a2.vault, a2.store);
+		devices.push(b2);
+		await eventually(() => b2.engine.shares.get(spaceId)?.mount === "Work/Proj" && text(b2, "Work/Proj/a.md") === "A", 10_000, "a2 follows");
+		await idle(a1, b2);
+		expect(b2.vault.folders.has("Proj")).toBe(false);
+		expect(a1.engine.mounts!.get(spaceId)?.path).toBe("Work/Proj");
+		// Its files didn't turn private here.
+		expect(b2.engine.mirror!.index.live().map((e) => e.path)).not.toContain("Proj/a.md");
+		await b2.vault.userWrite("Work/Proj/a.md", "A2");
+		await eventually(() => text(a1, "Work/Proj/a.md") === "A2", 10_000, "still syncing after the move");
+	});
 });
