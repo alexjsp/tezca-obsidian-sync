@@ -92,6 +92,13 @@ export class TezcaSettingTab extends PluginSettingTab {
 			.onClick(() => p.engine?.conn.reconnectNow());
 		this.refreshProfile();
 
+		if (p.recoveryKeyReminder)
+			new Setting(containerEl)
+				.setClass("tezca-attention")
+				.setName("You haven't confirmed you saved your recovery key")
+				.setDesc("It's the only way back in if you lose all of your devices. Show it, save it somewhere safe, then confirm.")
+				.addButton((b) => b.setButtonText("Show recovery key").setCta().onClick(() => void p.showRecoveryKey()));
+
 		// What needs doing about sync (the safety brake), under the card.
 		const stateEl = containerEl.createDiv();
 		let paused: boolean | null = null;

@@ -78,12 +78,19 @@ export class LinkModal extends Modal {
 	}
 }
 
-/** Displays the recovery key and requires acknowledgement. */
+/**
+ * Displays the recovery key; Done needs "I have saved my recovery key". `onDone` says whether they
+ * confirmed. At first setup (`firstTime`), closing without confirming asks first.
+ */
 export class RecoveryKeyModal extends Modal {
+	private saved = false;
+	private leaving = false;
+
 	constructor(
 		app: App,
 		private readonly key: string,
-		private readonly onDone: () => void = () => undefined,
+		private readonly onDone: (saved: boolean) => void = () => undefined,
+		private readonly firstTime = false,
 	) {
 		super(app);
 	}
@@ -109,9 +116,12 @@ export class RecoveryKeyModal extends Modal {
 			} else new Notice("Couldn't copy. Select the key and copy it instead.");
 		};
 		let done: ButtonComponent | null = null;
-		new Setting(contentEl)
-			.setName("I have saved my recovery key")
-			.addToggle((t) => t.onChange((v) => done?.setDisabled(!v)));
+		new Setting(contentEl).setName("I have saved my recovery key").addToggle((t) =>
+			t.onChange((v) => {
+				this.saved = v;
+				done?.setDisabled(!v);
+			}),
+		);
 		new Setting(contentEl).addButton((b) => {
 			done = b;
 			b.setButtonText("Done")
@@ -120,9 +130,24 @@ export class RecoveryKeyModal extends Modal {
 				.onClick(() => this.close());
 		});
 	}
+	close() {
+		if (!this.firstTime || this.saved || this.leaving) return super.close();
+		// Escape or ✕ before confirming: make sure they mean it.
+		void confirm(
+			this.app,
+			"Close without saving your recovery key?",
+			"Without it, you can't get back in if you lose all of your devices. Setup carries on, and Tezca reminds you in its settings until you've saved it.",
+			"Close anyway",
+			true,
+		).then((ok) => {
+			if (!ok) return;
+			this.leaving = true;
+			super.close();
+		});
+	}
 	onClose() {
 		this.contentEl.empty();
-		this.onDone();
+		this.onDone(this.saved);
 	}
 }
 

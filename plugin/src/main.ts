@@ -1,4 +1,4 @@
-import { Notice, Platform, Plugin, addIcon, requestUrl, MarkdownView, TFile, TFolder, type ObsidianProtocolData } from "obsidian";
+import { Notice, Platform, Plugin, addIcon, requestUrl, setIcon, MarkdownView, TFile, TFolder, type ObsidianProtocolData } from "obsidian";
 import type { EditorView } from "@codemirror/view";
 import { HostConnection } from "./core/connection";
 import {
@@ -13,7 +13,7 @@ import {
 	keyFingerprint,
 	type Identity,
 } from "./core/crypto";
-import { NO_CONFIG, anyConfig, type ConfigCategories } from "./core/config-sync";
+import { anyConfig } from "./core/config-sync";
 import { SyncEngine, type EngineStatus } from "./core/engine";
 import {
 	HostApi,
@@ -47,37 +47,9 @@ import { NoticeBatcher } from "./obsidian/notice-batch";
 import { showBatch } from "./obsidian/notices";
 import { statusBarText, statusLabel, type StatusState } from "./obsidian/status";
 import { ObsidianVault } from "./obsidian/vault-adapter";
+import { settingsFrom, type TezcaSettings } from "./settings-data";
 
-export interface TezcaSettings {
-	host: string;
-	spaceId: string;
-	deviceId: string;
-	deviceName: string;
-	displayName: string;
-	color: string;
-	hostRole: string;
-	debug: boolean;
-	/** Which parts of the config folder sync from this device (all off by default). */
-	configSync: ConfigCategories;
-	/** The first-run profile screen has been shown on this device. */
-	profileAsked: boolean;
-	/** A picture chosen before sync was set up, published once it starts. */
-	pendingAvatar: string;
-}
-
-const DEFAULT_SETTINGS: TezcaSettings = {
-	host: "",
-	spaceId: "",
-	deviceId: "",
-	deviceName: "",
-	displayName: "",
-	color: "",
-	hostRole: "",
-	debug: false,
-	configSync: { ...NO_CONFIG },
-	profileAsked: false,
-	pendingAvatar: "",
-};
+export type { TezcaSettings } from "./settings-data";
 
 /** Monochrome take on assets/icon.svg (an obsidian mirror) for Obsidian's 100×100 icon grid. */
 const TEZCA_ICON = `<ellipse cx="50" cy="50" rx="34" ry="42" fill="none" stroke="currentColor" stroke-width="8"/><ellipse cx="50" cy="50" rx="23" ry="31" fill="currentColor" opacity="0.35"/><path d="M38 66 L62 30" stroke="currentColor" stroke-width="4" stroke-linecap="round" opacity="0.8"/>`;
@@ -274,8 +246,7 @@ export default class TezcaPlugin extends Plugin {
 	// ───────────── settings & identity ─────────────
 
 	async loadSettings() {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
-		this.settings.configSync = { ...NO_CONFIG, ...(this.settings.configSync ?? {}) };
+		this.settings = settingsFrom(await this.loadData());
 		let dirty = false;
 		if (!this.settings.deviceId) {
 			this.settings.deviceId = b64u(randomBytes(12));
@@ -543,13 +514,34 @@ export default class TezcaPlugin extends Plugin {
 		el.createSpan({ cls: "tezca-status-dot" });
 		if (cls !== "ok") el.createSpan({ cls: "tezca-status-text", text });
 		el.dataset.state = cls;
-		el.setAttr("aria-label", cls === "paused" ? `${text}. ${Platform.isMobile ? "Tap" : "Click"} for what to do.` : text);
-		el.toggleClass("mod-clickable", cls === "paused");
+		let label = cls === "paused" ? `${text}. ${Platform.isMobile ? "Tap" : "Click"} for what to do.` : text;
+		const remind = this.recoveryKeyReminder;
+		if (remind) {
+			const warn = el.createSpan({ cls: "tezca-status-warn" });
+			setIcon(warn.createSpan({ cls: "tezca-status-warn-icon" }), "key-round");
+			warn.createSpan({ text: "Save your recovery key" });
+			label += ". You haven't confirmed you saved your recovery key.";
+		}
+		el.setAttr("aria-label", label);
+		el.toggleClass("mod-clickable", cls === "paused" || remind);
 	}
 
 	/** The status bar was clicked: offer what it's asking for. */
 	private onStatusClick() {
 		if (this.engine?.currentStatus().paused) this.showBrakeChoice();
+		else if (this.recoveryKeyReminder) void this.showRecoveryKey();
+	}
+
+	/** Remind about the recovery key: set up here, but closed without confirming it was saved. */
+	get recoveryKeyReminder(): boolean {
+		return !this.settings.recoveryKeySaved && (this.isConfigured || this.guestJoinUnfinished);
+	}
+
+	/** Show the recovery key of a new identity, and remember whether they confirmed saving it. */
+	private async askToSaveRecoveryKey(id: Identity) {
+		const saved = await new Promise<boolean>((resolve) => new RecoveryKeyModal(this.app, recoveryKey(id.seed), resolve, true).open());
+		this.settings.recoveryKeySaved = saved;
+		await this.saveSettings();
 	}
 
 	/** What the safety brake said, to show again from the status bar. */
@@ -682,7 +674,7 @@ export default class TezcaPlugin extends Plugin {
 		this.settings.spaceId = "";
 		this.settings.hostRole = "guest";
 		await this.saveSettings();
-		if (!earlier) await new Promise<void>((resolve) => new RecoveryKeyModal(this.app, recoveryKey(id.seed), resolve).open());
+		if (!earlier) await this.askToSaveRecoveryKey(id);
 		await this.finishGuestJoin();
 	}
 
@@ -873,7 +865,7 @@ export default class TezcaPlugin extends Plugin {
 	}
 
 	private async finishNewIdentity(host: string, id: Identity, role: string) {
-		await new Promise<void>((resolve) => new RecoveryKeyModal(this.app, recoveryKey(id.seed), resolve).open());
+		await this.askToSaveRecoveryKey(id);
 		await this.connectSpace(normalizeHost(host), id, role);
 	}
 
@@ -934,6 +926,7 @@ export default class TezcaPlugin extends Plugin {
 		const payload = await this.api(host).fetchPairing(pairingId, secret);
 		const id = identityFromSeed(fromB64u(payload.seed));
 		if (payload.displayName && !this.settings.displayName) this.settings.displayName = payload.displayName;
+		this.settings.recoveryKeySaved = true; // asked on the device that set the account up
 		// The keys the pairing device trusts came sealed in the link, past the host: trust exactly
 		// those for that vault (key-trust.ts), before this device first opens it.
 		if (payload.spaceId && payload.keys) {
@@ -961,6 +954,7 @@ export default class TezcaPlugin extends Plugin {
 		try {
 			if (!(await this.confirmReplace())) return;
 			const id = identityFromSeed(seedFromRecovery(v.phrase));
+			this.settings.recoveryKeySaved = true; // they've just typed it in
 			await this.connectSpace(normalizeHost(v.host), id, "member");
 		} catch (e) {
 			new Notice(`Tezca: ${friendlyError(e, v.host)}`, 10000);
@@ -1025,7 +1019,13 @@ export default class TezcaPlugin extends Plugin {
 		const id = this.identity ?? (await this.loadIdentity());
 		if (!id) return new Notice("Tezca: this device isn't set up yet, so there's no recovery key to show.");
 		if (!(await confirm(this.app, "Show recovery key?", "Make sure nobody can see your screen.", "Show"))) return;
-		new RecoveryKeyModal(this.app, recoveryKey(id.seed)).open();
+		new RecoveryKeyModal(this.app, recoveryKey(id.seed), (saved) => {
+			if (!saved || this.settings.recoveryKeySaved) return;
+			this.settings.recoveryKeySaved = true;
+			void this.saveSettings();
+			this.renderStatus();
+			this.settingTab.display();
+		}).open();
 	}
 
 	async disconnect() {
