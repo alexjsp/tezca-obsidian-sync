@@ -143,19 +143,23 @@ export class MemoryVault implements VaultAdapter {
 		if (!this.folders.has(from)) throw new Error(`rename source missing: ${from}`);
 		this.ensureParents(to);
 		const prefix = from + "/";
+		// Like Obsidian: one event for the folder, then one for each folder and file inside it.
+		const events: VaultEvent[] = [{ type: "rename", path: to, oldPath: from, kind: "folder" }];
 		for (const f of [...this.folders]) {
 			if (f === from || f.startsWith(prefix)) {
 				this.folders.delete(f);
 				this.folders.add(to + f.slice(from.length));
+				if (f !== from) events.push({ type: "rename", path: to + f.slice(from.length), oldPath: f, kind: "folder" });
 			}
 		}
 		for (const [p, c] of [...this.files]) {
 			if (p.startsWith(prefix)) {
 				this.files.delete(p);
 				this.files.set(to + p.slice(from.length), c);
+				events.push({ type: "rename", path: to + p.slice(from.length), oldPath: p, kind: "file" });
 			}
 		}
-		this.emit({ type: "rename", path: to, oldPath: from, kind: "folder" });
+		for (const e of events) this.emit(e);
 	}
 	async exists(path: string) {
 		return this.files.has(path) || this.folders.has(path);

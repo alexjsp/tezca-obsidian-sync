@@ -310,16 +310,34 @@ describe("shared folders (real server)", () => {
 		await eventually(() => a2.engine.shares.has(spaceId) && text(a2, "Proj/a.md") === "A", 10_000, "a2 mounted");
 		await idle(a1, a2);
 		const notices: string[] = [];
-		a2.engine.notices.on((n) => notices.push(n.message));
+		for (const d of [a1, a2]) d.engine.notices.on((n) => notices.push(n.message));
 		await a1.vault.rename("Proj", "Work/Proj");
 		await eventually(() => a1.engine.shares.get(spaceId)?.mount === "Work/Proj", 10_000, "a1 remounted");
 		await eventually(() => a2.engine.shares.get(spaceId)?.mount === "Work/Proj" && text(a2, "Work/Proj/a.md") === "A", 10_000, "a2 follows");
-		// Following the move isn't news on a2: nothing moved into (or out of) the shared folder.
+		// The move (or following it) isn't news: nothing moved into (or out of) the shared folder.
 		expect(notices).toEqual([]);
 		// Nothing was deleted from the share by the move.
 		expect(a1.engine.shares.get(spaceId)!.mirror.index.live().map((e) => e.path)).toContain("a.md");
 		await a2.vault.userWrite("Work/Proj/a.md", "A2");
 		await eventually(() => text(a1, "Work/Proj/a.md") === "A2", 10_000, "still syncing after the move");
+	});
+
+	it("moving a folder or a file into or out of a shared folder says so, once", async () => {
+		const alex = await claimAdmin(server, "Alex");
+		const a1 = await device(alex, "a1", { "Proj/a.md": "A", "Notes/b.md": "B", "Notes/sub/c.md": "C" });
+		const spaceId = await a1.engine.shareFolder("Proj", "Proj");
+		await eventually(() => a1.engine.shares.has(spaceId), 10_000, "mounted");
+		await idle(a1);
+		const notices: string[] = [];
+		a1.engine.notices.on((n) => notices.push(n.message));
+		await a1.vault.rename("Notes", "Proj/Notes");
+		await a1.vault.rename("Proj/a.md", "a.md");
+		await eventually(() => notices.length >= 2, 10_000, "notices");
+		await idle(a1);
+		expect(notices).toEqual([
+			'Moved "Proj/Notes" into the shared folder "Proj": its members can see this folder now.',
+			'Moved "a.md" out of the shared folder "Proj": it\'s now private, and the other members no longer have this file.',
+		]);
 	});
 
 	// Moved on another device while this one is still opening the share. `nth` picks the moment:

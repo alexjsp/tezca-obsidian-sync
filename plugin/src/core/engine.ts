@@ -149,6 +149,8 @@ export class SyncEngine {
 	/** Serialises mount/unmount work. */
 	private mountQueue: Promise<unknown> = Promise.resolve();
 	private starting = new Set<string>();
+	/** Folders just moved in the vault (see onVaultEvent). */
+	private folderMoves: { from: string; to: string }[] = [];
 	/** Mirrors whose last reconcile the safety brake held back. */
 	private readonly paused = new Set<DiskMirror>();
 
@@ -564,6 +566,17 @@ export class SyncEngine {
 	/** Follow a mount folder being moved or deleted (before the mirrors see the events). */
 	private onVaultEvent(e: { type: string; path: string; oldPath?: string; kind: "file" | "folder" }) {
 		if (!this.mounts) return;
+		if (e.type === "rename" && e.oldPath) {
+			// Obsidian reports a folder's move for the folder, then again for everything inside it:
+			// those are part of the folder's move, which was dealt with (and told about) as a whole.
+			const old = e.oldPath;
+			if (this.folderMoves.some((f) => old.startsWith(f.from + "/") && e.path === f.to + old.slice(f.from.length))) return;
+			if (e.kind === "folder") {
+				const move = { from: old, to: e.path };
+				this.folderMoves.push(move);
+				setTimeout(() => this.folderMoves.splice(this.folderMoves.indexOf(move), 1), 1000);
+			}
+		}
 		if (e.type === "rename" && e.oldPath && !(e.kind === "folder" && this.mounts.all().some((m) => within(m.path, e.oldPath!)))) {
 			// A move across a shared folder's edge is a copy into the destination plus a delete from the source.
 			const from = this.mounts.containing(e.oldPath);
