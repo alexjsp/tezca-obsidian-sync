@@ -249,23 +249,35 @@ describe("sync engine (mock host)", () => {
 
 	it("keeps edits made while the startup reconcile is still running", async () => {
 		const seed: Record<string, string> = {};
-		for (let i = 0; i < 300; i++) seed[`n${String(i).padStart(3, "0")}.md`] = `note ${i}\n`;
+		for (let i = 0; i < 40; i++) seed[`n${String(i).padStart(3, "0")}.md`] = `note ${i}\n`;
 		const { host, id, spaceId, a } = await pair({ a: seed });
 		await converged(a);
-		host.latency = 15; // a slow host keeps the new device's startup reconcile busy
-		const vault = new MemoryVault();
+		// The new device's startup reconcile writes one note, then is held before writing any other until
+		// the user has edited that note, so the edit always lands mid-reconcile.
+		let release!: () => void;
+		const held = new Promise<void>((r) => (release = r));
+		let first: string | null = null;
+		class HeldVault extends MemoryVault {
+			async write(path: string, content: string) {
+				first ??= path;
+				if (path !== first) await held;
+				return super.write(path, content);
+			}
+		}
+		const vault = new HeldVault();
 		const engine = new SyncEngine({ host: "http://mock", identity: id, deviceId: "C", deviceName: "C", spaceId, store: new MemoryStore(), vault, clientVersion: "test", WebSocketImpl: host.WebSocket, http: host.http, startupWaitMs: 3000 });
 		const starting = engine.start();
-		// As soon as the reconcile has written the first note (and isn't done), the user edits it.
-		await eventually(() => vault.files.has("n000.md"), 10_000, "first note written");
+		await eventually(() => first !== null && vault.files.has(first), 10_000, "first note written");
+		const edited = first!;
 		expect(engine.mirror!.isReady).toBe(false);
-		await vault.userWrite("n000.md", "note 0\ntyped during startup\n");
+		await vault.userWrite(edited, `${vault.files.get(edited)}typed during startup\n`);
+		const typed = vault.files.get(edited);
+		release();
 		await starting;
 		const c = { name: "C", vault, store: new MemoryStore(), engine };
 		clients.push(c);
-		host.latency = 0;
 		await converged(a, c);
-		expect(a.vault.files.get("n000.md")).toBe("note 0\ntyped during startup\n");
+		expect(a.vault.files.get(edited)).toBe(typed);
 	});
 
 	it("a verify queued before a local delete doesn't bring the file back", async () => {
