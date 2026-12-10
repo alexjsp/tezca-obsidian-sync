@@ -329,16 +329,18 @@ func (h *Hub) withDoc(space, doc string, fn func(ds *docState)) {
 	ds.refs++
 	h.mu.Unlock()
 
-	ds.mu.Lock()
-	fn(ds)
-	ds.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		ds.refs--
+		if ds.refs == 0 {
+			delete(h.docs, k)
+		}
+		h.mu.Unlock()
+	}()
 
-	h.mu.Lock()
-	ds.refs--
-	if ds.refs == 0 {
-		delete(h.docs, k)
-	}
-	h.mu.Unlock()
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	fn(ds)
 }
 
 // addSub / removeSub must be called with ds.mu held.
