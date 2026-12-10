@@ -26,6 +26,22 @@ interface MirrorState {
 	baselines: Record<string, Baseline>;
 	/** vault paths that are deliberately not synced (conflict artifacts, preserved files). */
 	localOnly: string[];
+	/** Why each local-only path is local-only (not recorded by older versions; see `localOnlyReason`). */
+	localOnlyReasons?: Record<string, LocalOnlyReason>;
+}
+
+/**
+ * Why a file is kept on this device only:
+ * - "kept-after-delete": deleted on another device, but this device's copy was kept (it can sync again);
+ * - "conflict-copy": a conflict copy, or a file moved aside for another one (deliberately local);
+ * - "view-only": a file added in a shared folder that is view-only for this user.
+ */
+export type LocalOnlyReason = "kept-after-delete" | "conflict-copy" | "view-only";
+
+/** A file kept on this device only, and why. */
+export interface LocalOnlyFile {
+	path: string;
+	reason: LocalOnlyReason;
 }
 
 /** Keep a safety copy before a sync write that keeps less than this share of a file's text. */
@@ -159,6 +175,8 @@ export class DiskMirror {
 	readonly docReplaced = new Emitter<DocSync>();
 	readonly idleChanged = new Emitter<boolean>();
 	index!: IndexModel;
+	/** Fires when the set of local-only files changes. */
+	readonly localOnlyChanged = new Emitter<void>();
 	private state: MirrorState = { baselines: {}, localOnly: [] };
 	private localOnly = new Set<string>();
 	private ready = false;
@@ -477,10 +495,71 @@ export class DiskMirror {
 		void this.space.store.delete(`basetext/${this.space.spaceId}/${id}`);
 	}
 
-	private addLocalOnly(vaultPath: string) {
+	private addLocalOnly(vaultPath: string, reason: LocalOnlyReason) {
 		this.localOnly.add(vaultPath);
 		this.state.localOnly = [...this.localOnly];
+		(this.state.localOnlyReasons ??= {})[vaultPath] = reason;
 		this.scheduleStateSave();
+		this.localOnlyChanged.emit();
+	}
+
+	private dropLocalOnly(vaultPath: string) {
+		if (!this.localOnly.delete(vaultPath)) return;
+		this.state.localOnly = [...this.localOnly];
+		if (this.state.localOnlyReasons) delete this.state.localOnlyReasons[vaultPath];
+		this.scheduleStateSave();
+		this.localOnlyChanged.emit();
+	}
+
+	/**
+	 * Why a path is local-only. For paths recorded before reasons were: a conflict copy is known by
+	 * its name, a file in a view-only share by the share; anything else was kept after a delete.
+	 */
+	private localOnlyReason(vaultPath: string): LocalOnlyReason {
+		const r = this.state.localOnlyReasons?.[vaultPath];
+		if (r) return r;
+		if (/ \(conflict [^/]*\)[^/]*$/.test(vaultPath)) return "conflict-copy";
+		return this.readOnly ? "view-only" : "kept-after-delete";
+	}
+
+	/** Files kept on this device only that are still there, and why. */
+	async localOnlyFiles(): Promise<LocalOnlyFile[]> {
+		const out: LocalOnlyFile[] = [];
+		for (const path of [...this.localOnly].sort())
+			if ((await this.vault.size(path)) !== null) out.push({ path, reason: this.localOnlyReason(path) });
+		return out;
+	}
+
+	/**
+	 * Sync files that were kept here after being deleted on another device again: each is added
+	 * back exactly as a file just created here would be. `paths` (vault paths) defaults to all of
+	 * them; other local-only files (conflict copies, view-only shares) are never resumed. Files no
+	 * longer on disk are forgotten. Returns how many were added back.
+	 */
+	resumeLocalOnly(paths?: string[]): Promise<number> {
+		return this.enqueue(async () => {
+			if (this.readOnly) return 0;
+			let done = 0;
+			for (const vp of paths ?? [...this.localOnly]) {
+				if (!this.localOnly.has(vp) || this.localOnlyReason(vp) !== "kept-after-delete") continue;
+				this.dropLocalOnly(vp);
+				if ((await this.vault.size(vp)) === null) continue;
+				if (!this.inScope(vp, "file")) {
+					// Not synced from this device at the moment (e.g. that kind of settings file is turned
+					// off here): it stays kept, so turning that on later doesn't bring it back unasked.
+					this.addLocalOnly(vp, "kept-after-delete");
+					continue;
+				}
+				// The user chose to sync it again: it's a new file, not one to weigh against an old
+				// delete (which would keep it local again, or remove it).
+				const rel = this.toRel(vp)!;
+				for (const id of this.baselinesAt(canonicalPath(rel))) if (this.index.get(id)?.deleted) this.dropBaseline(id);
+				await this.importNewFile(vp);
+				done++;
+			}
+			await this.saveState();
+			return done;
+		});
 	}
 
 	private scheduleStateSave() {
@@ -643,7 +722,7 @@ export class DiskMirror {
 	private async writeConflictCopy(vaultPath: string, text: string, why: string | ((copy: string) => string)): Promise<string> {
 		let p = this.conflictCopyPath(vaultPath, 1);
 		for (let i = 2; await this.vault.exists(p); i++) p = this.conflictCopyPath(vaultPath, i);
-		this.addLocalOnly(p);
+		this.addLocalOnly(p, "conflict-copy");
 		if (this.crlf.has(vaultPath)) this.crlf.add(p);
 		await this.selfWrite(p, text);
 		const message = typeof why === "function" ? why(p) : `${why}: kept your version as "${p}"`;
@@ -702,7 +781,7 @@ export class DiskMirror {
 		}
 		let p = this.conflictCopyPath(vaultPath, 1);
 		for (let i = 2; await this.vault.exists(p); i++) p = this.conflictCopyPath(vaultPath, i);
-		this.addLocalOnly(p);
+		this.addLocalOnly(p, "conflict-copy");
 		await this.selfWriteBinary(p, data);
 		this.notices.emit({ kind: "conflict", message: `${why}: kept your version as "${p}"`, paths: [vaultPath, p] });
 		return p;
@@ -1125,7 +1204,7 @@ export class DiskMirror {
 		for (const [id, b] of Object.entries(this.state.baselines)) if (canonicalPath(b.path) === k || canonicalPath(b.path).startsWith(k + "/")) this.touch(id);
 		if (e) return this.touch(e.id);
 		if ((await this.vault.size(vp)) !== null && !this.localOnly.has(vp)) {
-			this.addLocalOnly(vp);
+			this.addLocalOnly(vp, "view-only");
 			this.notices.emit({
 				kind: "preserved",
 				message: `"${vp}" is in a shared folder that is view-only for you, so it stays on this device only.`,
@@ -1155,6 +1234,10 @@ export class DiskMirror {
 	}
 
 	private dispatchEvent(ev: VaultEvent) {
+		// A local-only file that's gone is forgotten: a new file made at its path later syncs as usual.
+		const left = ev.type === "delete" ? ev.path : ev.type === "rename" ? ev.oldPath : null;
+		if (left !== null && ev.kind === "file" && this.localOnly.has(left))
+			void this.vault.exists(left).then((still) => still || this.dropLocalOnly(left), () => undefined);
 		const relevant =
 			this.inScope(ev.path, ev.kind) || (ev.type === "rename" && this.inScope(ev.oldPath, ev.kind));
 		if (!relevant) {
@@ -1642,7 +1725,7 @@ export class DiskMirror {
 				// another device's and lost that race, so whoever deleted the file never saw it. Keep it.
 				let p = this.conflictCopyPath(vp, 1);
 				for (let i = 2; await this.vault.exists(p); i++) p = this.conflictCopyPath(vp, i);
-				this.addLocalOnly(p);
+				this.addLocalOnly(p, "conflict-copy");
 				await this.selfRename(vp, p);
 				this.dropBaseline(e.id);
 				this.notices.emit({
@@ -1686,13 +1769,16 @@ export class DiskMirror {
 			this.notices.emit(keptAfterDelete(vp));
 			return;
 		}
-		// Unknown baseline: preserve locally without reviving.
-		this.addLocalOnly(vp);
+		// Unknown baseline: preserve locally without reviving (the user can sync it again).
+		this.addLocalOnly(vp, "kept-after-delete");
 		this.notices.emit({
 			kind: "preserved",
-			message: `"${vp}" was deleted on another device; your local copy is kept but no longer synced.`,
+			message: `"${vp}" was deleted on another device; your copy is kept here but no longer syncs. To sync it again, choose "Review…" in Tezca's settings.`,
 			paths: [vp],
-			batch: { key: "deleted-unsynced", summary: (n) => `${n} files were deleted on another device; your local copies are kept but no longer synced.` },
+			batch: {
+				key: "deleted-unsynced",
+				summary: (n) => `${n} files were deleted on another device; your copies are kept here but no longer sync. To sync them again, choose "Review…" in Tezca's settings.`,
+			},
 		});
 	}
 
@@ -1966,7 +2052,7 @@ export class DiskMirror {
 		}
 		let p = this.conflictCopyPath(vp, 1);
 		for (let i = 2; await this.vault.exists(p); i++) p = this.conflictCopyPath(vp, i);
-		this.addLocalOnly(p);
+		this.addLocalOnly(p, "conflict-copy");
 		await this.selfRename(vp, p);
 		if (ownerId !== undefined) this.dropBaseline(ownerId);
 		this.notices.emit({

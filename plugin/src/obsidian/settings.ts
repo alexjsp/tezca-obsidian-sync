@@ -7,6 +7,7 @@ import type TezcaPlugin from "../main";
 import { ShareModal } from "./share-modal";
 import { log } from "../core/util";
 import { statusLabel } from "./status";
+import { filesCount } from "./kept-files-modal";
 
 export class TezcaSettingTab extends PluginSettingTab {
 	constructor(
@@ -149,7 +150,28 @@ export class TezcaSettingTab extends PluginSettingTab {
 			renderPill();
 			renderState();
 		});
-		this.statusOff = off ?? null;
+
+		// Files deleted elsewhere but kept here, which no longer sync.
+		const keptEl = containerEl.createDiv();
+		let keptSeq = 0;
+		const renderKept = async () => {
+			const seq = ++keptSeq;
+			const n = (await p.engine?.keptAfterDelete())?.length ?? 0;
+			if (seq !== keptSeq) return; // a later change is being shown
+			keptEl.empty();
+			if (!n) return;
+			new Setting(keptEl)
+				.setClass("tezca-attention")
+				.setName(`${filesCount(n)} ${n === 1 ? "was" : "were"} deleted on another device and kept here, but ${n === 1 ? "isn't" : "aren't"} syncing`)
+				.setDesc("Review them to sync them again on all your devices.")
+				.addButton((b) => b.setButtonText("Review…").onClick(() => p.reviewKeptFiles()));
+		};
+		void renderKept();
+		const offKept = p.engine?.localOnlyChanged.on(() => void renderKept());
+		this.statusOff = () => {
+			off?.();
+			offKept?.();
+		};
 
 		// ── Devices ──
 		heading(containerEl, "Devices");

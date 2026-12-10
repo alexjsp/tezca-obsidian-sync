@@ -41,6 +41,7 @@ import { mountPathProblem, safeFolderName } from "./core/mounts";
 import { PROFILE_COLORS, ProfileModal } from "./obsidian/profile-modal";
 import { PluginInstaller } from "./obsidian/plugin-installer";
 import { InstallRecommendedModal } from "./obsidian/recommended-plugins";
+import { KeptFilesModal } from "./obsidian/kept-files-modal";
 import { LinkModal, RecoveryKeyModal, choose, confirm, form } from "./obsidian/modals";
 import { TezcaSettingTab } from "./obsidian/settings";
 import { NoticeBatcher } from "./obsidian/notice-batch";
@@ -141,6 +142,15 @@ export default class TezcaPlugin extends Plugin {
 			checkCallback: (checking) => {
 				if (!this.engine) return false;
 				if (!checking) this.restoreMissing();
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "sync-kept-files",
+			name: "Sync files kept after being deleted elsewhere",
+			checkCallback: (checking) => {
+				if (!this.engine?.mirror?.isReady) return false;
+				if (!checking) this.reviewKeptFiles();
 				return true;
 			},
 		});
@@ -578,6 +588,13 @@ export default class TezcaPlugin extends Plugin {
 			notice.hide();
 			void this.forceReconcile();
 		});
+	}
+
+	/** List the files deleted elsewhere but kept here (no longer syncing), to sync them again. */
+	reviewKeptFiles() {
+		const engine = this.engine;
+		if (!engine) return;
+		new KeptFilesModal(this.app, engine, this.app.vault.configDir).open();
 	}
 
 	/** One answer to the safety brake: write back the synced files missing here. */

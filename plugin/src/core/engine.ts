@@ -137,6 +137,8 @@ export class SyncEngine {
 	readonly profileChanged = new Emitter<void>();
 	/** A note's CRDT was replaced by the server's state (DiskMirror.docReplaced): rebind its editors. */
 	readonly docReplaced = new Emitter<DocSync>();
+	/** The files kept on this device only changed (see `keptAfterDelete`). */
+	readonly localOnlyChanged = new Emitter<void>();
 	/** The root space; its mirror is null for a hostless guest's profile space (no private files). */
 	root: (Omit<MountedSpace, "mirror"> & { mirror: DiskMirror | null }) | null = null;
 	readonly shares = new Map<string, MountedSpace>();
@@ -298,6 +300,7 @@ export class SyncEngine {
 			this.notices.emit(n);
 		});
 		mirror.docReplaced.on((d) => this.docReplaced.emit(d));
+		mirror.localOnlyChanged.on(() => this.localOnlyChanged.emit());
 		mirror.idleChanged.on(() => this.emitStatus());
 		space.pendingChanged.on(() => this.emitStatus());
 		return mirror;
@@ -644,6 +647,31 @@ export class SyncEngine {
 		for (const s of this.allSpaces()) s.mirror.restoreMissing();
 		this.paused.clear();
 		this.emitStatus();
+	}
+
+	/**
+	 * Files that were deleted on another device but kept on this one, and so no longer sync (vault
+	 * paths, in every mounted space). Conflict copies and other deliberately local files aren't listed.
+	 */
+	async keptAfterDelete(): Promise<string[]> {
+		const out: string[] = [];
+		for (const s of this.allSpaces())
+			for (const f of await s.mirror.localOnlyFiles()) if (f.reason === "kept-after-delete") out.push(f.path);
+		return out;
+	}
+
+	/**
+	 * Sync files kept after being deleted elsewhere again (`paths`, vault paths; default all of
+	 * them): each is added back as a new file. Returns how many were.
+	 */
+	async resumeLocalOnly(paths?: string[]): Promise<number> {
+		let n = 0;
+		for (const s of this.allSpaces()) {
+			const mine = paths?.filter((p) => this.spaceFor(p) === s);
+			if (mine && !mine.length) continue;
+			n += await s.mirror.resumeLocalOnly(mine);
+		}
+		return n;
 	}
 
 	private get myKey(): string {
