@@ -55,6 +55,8 @@ export interface EngineStatus {
 	unsent: number;
 	/** The safety brake held back changes, until the user applies them or restores the files. */
 	paused: boolean;
+	/** Deletes from another device held back, until the user applies them or keeps their copies. */
+	heldDeletes: number;
 }
 
 /** A space being synced into the vault. */
@@ -653,6 +655,18 @@ export class SyncEngine {
 		this.emitStatus();
 	}
 
+	/** Apply the deletes from other devices held back here (see DiskMirror.applyHeldDeletes). */
+	async applyHeldDeletes(): Promise<void> {
+		for (const s of this.allSpaces()) await s.mirror.applyHeldDeletes();
+	}
+
+	/** Keep this device's copies of files whose deletes were held back, syncing them back everywhere. */
+	async keepHeldFiles(): Promise<number> {
+		let n = 0;
+		for (const s of this.allSpaces()) n += await s.mirror.keepHeldFiles();
+		return n;
+	}
+
 	/**
 	 * Files that were deleted on another device but kept on this one, and so no longer sync (vault
 	 * paths, in every mounted space). Conflict copies and other deliberately local files aren't listed.
@@ -1004,6 +1018,7 @@ export class SyncEngine {
 			busy: all.some((s) => s.mirror.pendingWork > 0),
 			unsent: all.reduce((n, s) => n + s.space.unsentDocs, 0),
 			paused: all.some((s) => this.paused.has(s.mirror)),
+			heldDeletes: all.reduce((n, s) => n + s.mirror.heldDeletes, 0),
 		};
 	}
 

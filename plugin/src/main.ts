@@ -146,6 +146,24 @@ export default class TezcaPlugin extends Plugin {
 			},
 		});
 		this.addCommand({
+			id: "keep-held-files",
+			name: "Keep files another device deleted at once (sync them back everywhere)",
+			checkCallback: (checking) => {
+				if (!this.engine?.currentStatus().heldDeletes) return false;
+				if (!checking) void this.keepHeldFiles();
+				return true;
+			},
+		});
+		this.addCommand({
+			id: "apply-held-deletes",
+			name: "Apply deletes another device made at once",
+			checkCallback: (checking) => {
+				if (!this.engine?.currentStatus().heldDeletes) return false;
+				if (!checking) void this.applyHeldDeletes();
+				return true;
+			},
+		});
+		this.addCommand({
 			id: "sync-kept-files",
 			name: "Sync files kept after being deleted elsewhere",
 			checkCallback: (checking) => {
@@ -453,6 +471,9 @@ export default class TezcaPlugin extends Plugin {
 			if (n.kind === "brake") {
 				this.brakeMessage = n.message;
 				this.showBrakeChoice();
+			} else if (n.kind === "held-deletes") {
+				this.heldMessage = n.message;
+				this.showHeldChoice();
 			} else batcher.add(n);
 		});
 		engine.conn.statusChanged.on((s) => {
@@ -548,6 +569,7 @@ export default class TezcaPlugin extends Plugin {
 	private onStatusClick() {
 		if (this.identityMissing && this.isConfigured) this.openSettings();
 		else if (this.engine?.currentStatus().paused) this.showBrakeChoice();
+		else if (this.engine?.currentStatus().heldDeletes) this.showHeldChoice();
 		else if (this.recoveryKeyReminder) void this.showRecoveryKey();
 	}
 
@@ -588,6 +610,58 @@ export default class TezcaPlugin extends Plugin {
 			notice.hide();
 			void this.forceReconcile();
 		});
+	}
+
+	/** What the guard on deletes from other devices said, to show again from the status bar. */
+	private heldMessage = "";
+	private heldNotice: Notice | null = null;
+
+	/** Deletes from another device are held back: the notice with its two ways out. Stays until dismissed. */
+	showHeldChoice() {
+		const engine = this.engine;
+		if (!engine) return;
+		this.heldNotice?.hide();
+		const frag = createFragment();
+		frag.createDiv({ text: `Tezca: ${this.heldMessage || "Many files were deleted on another device at once, so they're kept here for now."}` });
+		const actions = frag.createDiv({ cls: "tezca-notice-actions" });
+		const notice = new Notice(frag, 0);
+		this.heldNotice = notice;
+		notice.noticeEl.addClass("tezca-brake-notice");
+		actions.createEl("button", { text: "Keep my copies" }).addEventListener("click", () => {
+			notice.hide();
+			void this.keepHeldFiles();
+		});
+		actions.createEl("button", { text: "Apply deletes…" }).addEventListener("click", () => {
+			notice.hide();
+			void this.applyHeldDeletes();
+		});
+	}
+
+	/** One answer to held deletes from another device: keep this device's copies, syncing them back everywhere. */
+	async keepHeldFiles() {
+		const engine = this.engine;
+		if (!engine) return;
+		this.heldNotice?.hide();
+		const n = await engine.keepHeldFiles();
+		new Notice(`Tezca: kept ${n} ${n === 1 ? "file" : "files"}; ${n === 1 ? "it syncs" : "they sync"} back to your other devices.`);
+	}
+
+	/** The other answer: delete them here too, after confirming. */
+	async applyHeldDeletes() {
+		const engine = this.engine;
+		if (!engine) return;
+		const n = engine.currentStatus().heldDeletes;
+		const ok = await confirm(
+			this.app,
+			"Apply deletes from another device?",
+			`${n} ${n === 1 ? "file" : "files"} deleted on another device will be deleted on this device too (they stay in Recently deleted).`,
+			"Delete",
+			true,
+		);
+		if (!ok) return;
+		this.heldNotice?.hide();
+		await engine.applyHeldDeletes();
+		new Notice("Tezca: deletes applied.");
 	}
 
 	/** List the files deleted elsewhere but kept here (no longer syncing), to sync them again. */

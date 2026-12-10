@@ -127,23 +127,33 @@ export class TezcaSettingTab extends PluginSettingTab {
 				.setDesc("It's the only way back in if you lose all of your devices. Show it, save it somewhere safe, then confirm.")
 				.addButton((b) => b.setButtonText("Show recovery key").setCta().onClick(() => void p.showRecoveryKey()));
 
-		// What needs doing about sync (the safety brake), under the card.
+		// What needs doing about sync (the safety brake, deletes held back), under the card.
 		const stateEl = containerEl.createDiv();
-		let paused: boolean | null = null;
+		let shown: string | null = null;
 		const renderState = () => {
-			const now = !!p.engine?.currentStatus().paused;
-			if (now === paused) return;
-			paused = now;
+			const s = p.engine?.currentStatus();
+			const now = `${!!s?.paused}/${s?.heldDeletes ?? 0}`;
+			if (now === shown) return;
+			shown = now;
 			stateEl.empty();
-			if (!now) return;
-			new Setting(stateEl)
-				.setClass("tezca-attention")
-				.setName("Sync is paused")
-				.setDesc(
-					"Many files changed or went missing on this device, so nothing was overwritten or deleted on your other devices. Restore the missing files to this device, or apply this device's changes and deletions everywhere.",
-				)
-				.addButton((b) => b.setButtonText("Restore missing files").setCta().onClick(() => p.restoreMissing()))
-				.addButton((b) => b.setButtonText("Apply changes…").onClick(() => void p.forceReconcile()));
+			if (s?.paused)
+				new Setting(stateEl)
+					.setClass("tezca-attention")
+					.setName("Sync is paused")
+					.setDesc(
+						"Many files changed or went missing on this device, so nothing was overwritten or deleted on your other devices. Restore the missing files to this device, or apply this device's changes and deletions everywhere.",
+					)
+					.addButton((b) => b.setButtonText("Restore missing files").setCta().onClick(() => p.restoreMissing()))
+					.addButton((b) => b.setButtonText("Apply changes…").onClick(() => void p.forceReconcile()));
+			if (s?.heldDeletes)
+				new Setting(stateEl)
+					.setClass("tezca-attention")
+					.setName("Deletes from another device are on hold")
+					.setDesc(
+						`${s.heldDeletes} ${s.heldDeletes === 1 ? "file was" : "files were"} deleted on another device at once, so your copies here are kept for now. Keep them to put them back on your other devices too, or apply the deletes here.`,
+					)
+					.addButton((b) => b.setButtonText("Keep my copies").setCta().onClick(() => void p.keepHeldFiles()))
+					.addButton((b) => b.setButtonText("Apply deletes…").onClick(() => void p.applyHeldDeletes()));
 		};
 		renderState();
 		const off = p.engine?.status.on(() => {

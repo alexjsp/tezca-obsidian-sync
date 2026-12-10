@@ -92,6 +92,13 @@ export interface DeleteGuards {
 
 export const DEFAULT_DELETE_GUARDS: DeleteGuards = { windowMs: 1000, maxFiles: 50, maxSettings: 10, settingsMajorityMin: 4, keepPluginCode: true };
 
+/**
+ * Deletes from another device count as made at once when the device that made them recorded them
+ * within this long of each other (a glitch deletes everything within seconds; files deleted one by
+ * one over a day, while this device was closed, aren't a mass delete).
+ */
+const INCOMING_SPAN_MS = 60_000;
+
 /** A community plugin's code file in the config folder: "plugins/<id>/main.js" etc. */
 const PLUGIN_CODE = /^plugins\/([^/]+)\/(?:main\.js|manifest\.json|styles\.css)$/;
 
@@ -112,7 +119,11 @@ export function fileKind(path: string): "md" | "canvas" | "blob" {
 }
 
 export interface MirrorNotice {
-	kind: "conflict" | "brake" | "preserved" | "error" | "config";
+	/**
+	 * "brake": changes made on this device are held back (see `forceReconcile`/`restoreMissing`);
+	 * "held-deletes": deletes from another device are held back (see `applyHeldDeletes`/`keepHeldFiles`).
+	 */
+	kind: "conflict" | "brake" | "held-deletes" | "preserved" | "error" | "config";
 	message: string;
 	paths?: string[];
 	/**
@@ -254,6 +265,14 @@ export class DiskMirror {
 	private deleteWindowEnds = 0;
 	/** Local deletes the guards held back, until the person applies them or restores the files. */
 	private heldLocal = new Set<string>();
+	/** Deletes from another device the guards held back (entry ids). */
+	private heldRemote = new Set<string>();
+	private incomingTimer: ReturnType<typeof setTimeout> | null = null;
+	private incomingWindowEnds = 0;
+	/** Deletes from another device applied lately: when, and the tombstone's time (see `tooManyIncoming`). */
+	private recentIncoming: { at: number; mtime: number; settings: boolean }[] = [];
+	/** Entries whose verify waits for a delete from another device to be applied at their path. */
+	private afterIncoming = new Set<string>();
 	/** The reconcile running now was confirmed by the person (its deletes are marked so). */
 	private confirming = false;
 
@@ -354,6 +373,7 @@ export class DiskMirror {
 		if (!this.opts.mount) void this.vault.pruneBackups?.(BACKUP_MAX_AGE_MS).catch((e) => log.warn("couldn't prune safety copies", e));
 		await this.enqueue(() => this.reconcileAll());
 		this.ready = true;
+		if (this.incomingDeletes().length) this.scheduleIncoming(); // any the safety brake left
 		const during = this.early;
 		this.early = [];
 		for (const ev of during) this.onVaultEvent(ev);
@@ -388,7 +408,8 @@ export class DiskMirror {
 		// Deletes still waiting are left undone: the next startup finds the files missing and
 		// decides then (its safety brake included).
 		if (this.deleteTimer) clearTimeout(this.deleteTimer);
-		this.deleteTimer = null;
+		if (this.incomingTimer) clearTimeout(this.incomingTimer);
+		this.deleteTimer = this.incomingTimer = null;
 		await this.queue.catch(() => undefined);
 		await this.saveState();
 	}
@@ -398,7 +419,7 @@ export class DiskMirror {
 		for (;;) {
 			const q = this.queue;
 			await q.catch(() => undefined);
-			const waiting = this.sweepTimer || this.deleteTimer;
+			const waiting = this.sweepTimer || this.deleteTimer || this.incomingTimer;
 			if (q === this.queue && this.touched.size === 0 && !waiting && this.inflight.size === 0) return;
 			if (q === this.queue) await new Promise((r) => setTimeout(r, SWEEP_DEBOUNCE_MS + 10));
 		}
@@ -1074,6 +1095,9 @@ export class DiskMirror {
 
 		// 4. disk files without a live entry
 		const handled = new Set<string>();
+		/** Deletes from other devices this device's files are waiting for (see `holdIncoming`). */
+		const incoming: [Entry, string][] = [];
+		let heldIncoming = new Set<string>();
 		for (const [k, vp] of diskFiles) {
 			const tomb = tombByPath.get(k);
 			if (tomb && !this.state.baselines[tomb.id] && (await this.writtenSince(vp, tomb))) {
@@ -1082,12 +1106,16 @@ export class DiskMirror {
 				// the delete. Imported exactly as if Tezca had been running when it was written.
 				plan.push(() => this.importNewFile(vp));
 			} else if (tomb) {
-				const base = this.state.baselines[tomb.id];
-				if (base && (await this.diskHash(vp, tomb.kind).catch(() => null)) === base.hash) deletes++;
+				if (this.state.baselines[tomb.id] && !this.heldRemote.has(tomb.id)) incoming.push([tomb, vp]);
 				handled.add(tomb.id);
-				plan.push(() => this.handleRemoteDelete(tomb, vp));
+				plan.push(async () => {
+					if (!heldIncoming.has(tomb.id)) await this.handleRemoteDelete(tomb, vp);
+				});
 			} else plan.push(() => this.importNewFile(vp));
 		}
+		heldIncoming = await this.holdIncoming(incoming);
+		for (const [tomb, vp] of incoming)
+			if (!heldIncoming.has(tomb.id) && (await this.diskHash(vp, tomb.kind).catch(() => null)) === this.state.baselines[tomb.id].hash) deletes++;
 		for (const [, vp] of diskFolders)
 			plan.push(async () => {
 				// Left behind by a folder renamed (or deleted) elsewhere while we were away: its files
@@ -1751,6 +1779,7 @@ export class DiskMirror {
 		if (tomb && (!e || !this.state.baselines[e.id])) {
 			// The file was one deleted on another device too (that delete not yet applied here), not
 			// the one now at its path elsewhere (which this device hasn't written yet): nothing to send.
+			this.heldRemote.delete(tomb.id);
 			this.dropBaseline(tomb.id);
 			return;
 		}
@@ -1933,6 +1962,151 @@ export class DiskMirror {
 		}
 	}
 
+	/** Deletes from another device this device holds back until the person decides. */
+	get heldDeletes(): number {
+		return this.heldRemote.size;
+	}
+
+	private scheduleIncoming() {
+		if (this.stopped || !this.ready) return;
+		[this.incomingTimer, this.incomingWindowEnds] = this.debounce(this.incomingTimer, this.incomingWindowEnds, () => {
+			this.incomingTimer = null;
+			void this.enqueue(() => this.processIncoming());
+		});
+	}
+
+	/** Entries deleted on another device whose file this device still has (not held back), and where. */
+	private incomingDeletes(): [Entry, string][] {
+		const out: [Entry, string][] = [];
+		for (const [id, b] of Object.entries(this.state.baselines)) {
+			const e = this.index.get(id);
+			if (e?.deleted && !this.heldRemote.has(id)) out.push([e, this.toVault(b.path)]);
+		}
+		return out;
+	}
+
+	/** Deletes from another device whose apply failed (not waited for again, see `locate`). */
+	private stuckIncoming = new Set<string>();
+
+	/**
+	 * Apply deletes made on other devices to this device's copies (collected over the delete window,
+	 * as they may arrive in several index changes), except those `holdIncoming` holds back.
+	 */
+	private async processIncoming(): Promise<void> {
+		const todo: [Entry, string][] = [];
+		for (const [e, vp] of this.incomingDeletes()) {
+			if (this.inScope(vp, e.kind === "folder" ? "folder" : "file")) todo.push([e, vp]);
+			else this.dropBaseline(e.id); // now inside a share mount (folder converted elsewhere): the share owns the file
+		}
+		const held = await this.holdIncoming(todo);
+		for (const [e, vp] of todo) {
+			if (held.has(e.id)) continue;
+			try {
+				await this.handleRemoteDelete(e, vp);
+				this.stuckIncoming.delete(e.id);
+			} catch (err) {
+				log.warn(`couldn't apply the delete of ${vp}`, err);
+				this.stuckIncoming.add(e.id);
+				continue;
+			}
+			if (e.kind !== "folder") this.recentIncoming.push({ at: Date.now(), mtime: e.mtime, settings: this.isConfigPath(e.path) });
+		}
+		await this.removeDeadFolders();
+		for (const id of this.afterIncoming) this.touch(id);
+		this.afterIncoming.clear();
+	}
+
+	/**
+	 * Of these deletes from another device, hold back the ones that would remove too many of this
+	 * device's files at once (`tooManyIncoming`), whatever version the other device runs. Only files
+	 * still as last synced count (a file changed here since is kept anyway), and not deletes the
+	 * person already confirmed on the device that made them. Not in a view-only shared folder: its
+	 * files are its owners' to delete, and there's no keeping them for everyone. Returns the ids held.
+	 */
+	private async holdIncoming(todo: [Entry, string][]): Promise<Set<string>> {
+		if (this.readOnly) return new Set();
+		const counted: Entry[] = [];
+		for (const [e, vp] of todo) {
+			if (e.kind === "folder" || e.confirmed) continue;
+			if ((await this.diskHash(vp, e.kind).catch(() => null)) === this.state.baselines[e.id]?.hash) counted.push(e);
+		}
+		if (!counted.length || !this.tooManyIncoming(counted)) return new Set();
+		for (const e of counted) this.heldRemote.add(e.id);
+		const settings = counted.filter((e) => this.isConfigPath(e.path)).length;
+		log.warn(`another device deleted ${counted.length} files at once (${settings} settings files): holding the deletes until confirmed`);
+		this.notices.emit({
+			kind: "held-deletes",
+			message: `${counted.length} files${settingsNote(settings, counted.length)} were deleted on another device at once, so they're kept here for now. Keep your copies to put them back on your other devices too, or apply the deletes here.`,
+		});
+		this.heldChanged.emit();
+		return new Set(counted.map((e) => e.id));
+	}
+
+	/**
+	 * Would these deletes from another device, with the ones applied here lately, remove too many
+	 * files at once (`tooManyCount`)? "At once" goes by when the other device recorded them: the
+	 * most recorded within any `INCOMING_SPAN_MS`.
+	 */
+	private tooManyIncoming(files: Entry[]): boolean {
+		const now = Date.now();
+		this.recentIncoming = this.recentIncoming.filter((r) => now - r.at < INCOMING_SPAN_MS);
+		const synced = this.syncedSettings() + this.recentIncoming.filter((r) => r.settings).length;
+		const all = [...this.recentIncoming, ...files.map((e) => ({ mtime: e.mtime, settings: this.isConfigPath(e.path) }))].sort((a, b) => a.mtime - b.mtime);
+		let lo = 0;
+		let settings = 0;
+		for (let hi = 0; hi < all.length; hi++) {
+			if (all[hi].settings) settings++;
+			for (; all[hi].mtime - all[lo].mtime > INCOMING_SPAN_MS; lo++) if (all[lo].settings) settings--;
+			if (this.tooManyCount(hi - lo + 1, settings, synced)) return true;
+		}
+		return false;
+	}
+
+	/** Apply the deletes from another device held back here (the person confirmed them). */
+	applyHeldDeletes(): Promise<void> {
+		return this.enqueue(async () => {
+			const ids = [...this.heldRemote];
+			this.heldRemote.clear();
+			for (const id of ids) {
+				const e = this.index.get(id);
+				const b = this.state.baselines[id];
+				if (e?.deleted && b) await this.handleRemoteDelete(e, this.toVault(b.path));
+			}
+			await this.removeDeadFolders();
+			this.heldChanged.emit();
+			await this.saveState();
+		});
+	}
+
+	/**
+	 * Keep this device's copies of the files whose deletes from another device were held back: they
+	 * come back to life, so the other devices get them back too. Returns how many.
+	 */
+	keepHeldFiles(): Promise<number> {
+		return this.enqueue(async () => {
+			const ids = [...this.heldRemote];
+			this.heldRemote.clear();
+			let n = 0;
+			for (const id of ids) {
+				const e = this.index.get(id);
+				const b = this.state.baselines[id];
+				if (!e?.deleted || !b) continue;
+				if (!(await this.vault.exists(this.toVault(b.path)))) {
+					this.dropBaseline(id);
+					continue;
+				}
+				await this.ensureFolderEntries(b.path);
+				this.index.revive(id, b.path, LOCAL_ORIGIN);
+				this.touch(id);
+				n++;
+			}
+			this.applyCollisionRenames();
+			this.heldChanged.emit();
+			await this.saveState();
+			return n;
+		});
+	}
+
 	private async onLocalRename(oldVp: string, newVp: string, kind: "file" | "folder"): Promise<void> {
 		const oldIn = this.inScope(oldVp, kind) || (this.toRel(oldVp) !== null && this.entryByPath(this.toRel(oldVp)!) !== undefined);
 		const newIn = this.inScope(newVp, kind);
@@ -2022,17 +2196,19 @@ export class DiskMirror {
 			if (!base) this.fetchRemote(e.id); // new file from elsewhere
 			else if (base.path !== e.path) this.touch(e.id); // renamed elsewhere
 		}
-		for (const e of this.index.all()) {
-			if (!e.deleted || !this.state.baselines[e.id]) continue;
-			const vp = this.toVault(this.state.baselines[e.id].path);
-			if (!this.inScope(vp, e.kind === "folder" ? "folder" : "file")) {
-				// Now inside a share mount (folder converted elsewhere): the share owns the file.
-				this.dropBaseline(e.id);
-				continue;
-			}
-			await this.handleRemoteDelete(e, vp);
-		}
-		// Remove folders tombstoned remotely, deepest first, only if empty.
+		// Held deletes the entry came back from (revived elsewhere) are no longer held.
+		let released = false;
+		for (const id of this.heldRemote)
+			if (!this.index.get(id)?.deleted || !this.state.baselines[id]) released = this.heldRemote.delete(id) || released;
+		if (released) this.heldChanged.emit();
+		// Deletes are applied once the delete window closes (they're counted together first).
+		if (this.incomingDeletes().length) this.scheduleIncoming();
+		await this.removeDeadFolders();
+	}
+
+	/** Remove folders tombstoned remotely, deepest first, only if empty. */
+	private async removeDeadFolders(): Promise<void> {
+		const { byPath } = this.index.resolvePaths();
 		const deadFolders = this.index
 			.all()
 			.filter((e) => e.deleted && e.kind === "folder" && !byPath.has(canonicalPath(e.path)))
@@ -2070,6 +2246,8 @@ export class DiskMirror {
 		}
 		const base = this.state.baselines[e.id];
 		const dh = await this.diskHash(vp, e.kind);
+		if (base && dh === base.hash && this.heldRemote.has(e.id)) return; // held back (see holdIncoming)
+		if (this.heldRemote.delete(e.id)) this.heldChanged.emit();
 		if (dh === null) {
 			this.dropBaseline(e.id);
 			return;
@@ -2340,6 +2518,12 @@ export class DiskMirror {
 		for (const other of this.baselinesAt(canonicalPath(e.path))) {
 			if (other === id) continue;
 			const oe = this.index.get(other);
+			if (oe?.deleted && !this.heldRemote.has(other) && !this.stuckIncoming.has(other) && this.ready) {
+				// A file deleted on another device still sits here: that delete is applied first.
+				this.afterIncoming.add(id);
+				this.scheduleIncoming();
+				return false;
+			}
 			if (oe && !oe.deleted && canonicalPath(oe.path) !== canonicalPath(e.path)) {
 				await this.verifyFile(other); // moves it to its new path
 			}
@@ -2734,7 +2918,7 @@ export class DiskMirror {
 	}
 
 	get pendingWork(): number {
-		return this.queueDepth + this.touched.size + this.pendingDeletes.size;
+		return this.queueDepth + this.touched.size + this.pendingDeletes.size + (this.incomingTimer ? 1 : 0);
 	}
 }
 

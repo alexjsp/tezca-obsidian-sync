@@ -11,6 +11,8 @@ import type { MockHost } from "./mock-host";
 import { eventually, setupHost } from "./helpers";
 
 const ALL: ConfigCategories = { core: true, appearance: true, hotkeys: true, plugins: true, pluginCode: true };
+/** A version from before the delete guards: every delete made goes straight out. */
+const OLD: Partial<DeleteGuards> = { maxFiles: Infinity, maxSettings: Infinity, settingsMajorityMin: Infinity, keepPluginCode: false };
 const PLUGINS = ["dataview", "calendar", "templater", "kanban", "excalidraw", "tasks"];
 
 interface Device {
@@ -145,6 +147,7 @@ describe("a mass delete made on this device", () => {
 		// Nothing was deleted from the index, so nothing anywhere else.
 		expect(tombstones(a)).toBe(0);
 		expect(await has(b, files)).toBe(true);
+		expect(b.engine.currentStatus().heldDeletes).toBe(0);
 		// The plugins are still listed nowhere A can read, so their code was put straight back.
 		for (const id of PLUGINS) expect(await text(a.vault, `.obsidian/plugins/${id}/main.js`)).toBe(files[`.obsidian/plugins/${id}/main.js`]);
 
@@ -183,6 +186,9 @@ describe("a mass delete made on this device", () => {
 		expect(a.engine.currentStatus().paused).toBe(false);
 		await eventually(() => hasNone(b, paths), 8000, "B deleted them");
 		await settle(a, b);
+		// B didn't ask again: the deletes were confirmed on A.
+		expect(b.engine.currentStatus().heldDeletes).toBe(0);
+		expect(b.notices.some((n) => n.kind === "held-deletes")).toBe(false);
 		expect(b.vault.folders.has("Archive")).toBe(false);
 		expect(a.vault.folders.has("Archive")).toBe(false);
 		expect(await text(b.vault, "Keep.md")).toBe("keep\n");
@@ -197,6 +203,7 @@ describe("a mass delete made on this device", () => {
 		await eventually(() => hasNone(b, paths), 8000, "B deleted them");
 		await settle(a, b);
 		expect(a.engine.currentStatus().paused).toBe(false);
+		expect(b.engine.currentStatus().heldDeletes).toBe(0);
 		expect(b.vault.folders.has("Old")).toBe(false);
 	});
 
@@ -229,7 +236,7 @@ describe("a plugin's code", () => {
 		await settle(a, b);
 		expect(await hasNone(a, plugin("dataview"))).toBe(true);
 		expect(await text(b.vault, ".obsidian/community-plugins.json")).toBe(JSON.stringify(PLUGINS.filter((p) => p !== "dataview")));
-		for (const d of [a, b]) expect(d.engine.currentStatus()).toMatchObject({ paused: false });
+		for (const d of [a, b]) expect(d.engine.currentStatus()).toMatchObject({ paused: false, heldDeletes: 0 });
 	});
 
 	it("that goes missing while its plugin is still installed is put back, not deleted everywhere", async () => {
@@ -260,6 +267,81 @@ describe("a plugin's code", () => {
 		a.vault.installed = PLUGINS.filter((p) => p !== "dataview");
 		await removeAll(a, plugin("dataview"));
 		await eventually(() => hasNone(b, plugin("dataview")), 8000, "B uninstalled it too");
+	});
+});
+
+describe("a mass delete from another device", () => {
+	it("from a device without the guards (the 3 Dec incident) is held; keeping the copies brings the files back everywhere", async () => {
+		const files = settingsFolder();
+		const paths = Object.keys(files);
+		const { a, b } = await pair(files, OLD);
+		await removeAll(a, paths);
+		await eventually(() => b.engine.currentStatus().heldDeletes === paths.length, 8000, "B holds the deletes");
+		await settle(a, b);
+		expect(await has(b, files)).toBe(true);
+		expect(b.engine.currentStatus().paused).toBe(false);
+		expect(b.notices.some((n) => n.kind === "held-deletes" && n.message.includes("were deleted on another device at once"))).toBe(true);
+		expect(await hasNone(a, paths)).toBe(true);
+
+		expect(await b.engine.keepHeldFiles()).toBe(paths.length);
+		expect(b.engine.currentStatus().heldDeletes).toBe(0);
+		await eventually(() => has(a, files), 8000, "A has its settings back");
+		await settle(a, b);
+		await new Promise((r) => setTimeout(r, 1200)); // nothing bounces back and forth
+		await settle(a, b);
+		expect(await has(a, files)).toBe(true);
+		expect(await has(b, files)).toBe(true);
+		for (const d of [a, b]) {
+			for (const p of paths) expect(live(d, p)).toBe(true);
+			expect(d.engine.currentStatus()).toMatchObject({ paused: false, heldDeletes: 0 });
+		}
+	});
+
+	it("is applied here once confirmed", async () => {
+		const files = notes("Gone", 60);
+		const paths = Object.keys(files);
+		const { a, b } = await pair(files, OLD);
+		await removeAll(a, paths);
+		await eventually(() => b.engine.currentStatus().heldDeletes === paths.length, 8000, "B holds the deletes");
+		expect(await has(b, files)).toBe(true);
+		await b.engine.applyHeldDeletes();
+		expect(b.engine.currentStatus().heldDeletes).toBe(0);
+		await settle(a, b);
+		expect(await hasNone(b, paths)).toBe(true);
+		expect(tombstones(b)).toBe(paths.length);
+	});
+
+	it("is held when this device starts after it happened", async () => {
+		const files = settingsFolder();
+		const paths = Object.keys(files);
+		const { host, id, spaceId, a, b } = await pair(files, OLD);
+		await stop(b);
+		await removeAll(a, paths);
+		await eventually(() => tombstones(a) === paths.length && a.engine.currentStatus().unsent === 0, 8000, "A deleted them");
+		const b2 = await start(host, id, spaceId, "B", {}, b.vault, b.store);
+		await settle(a, b2);
+		expect(b2.engine.currentStatus().heldDeletes).toBe(paths.length);
+		expect(await has(b2, files)).toBe(true);
+	});
+
+	it("made one by one over a while is applied as it comes", async () => {
+		const files = notes("Old", 60);
+		const paths = Object.keys(files);
+		const { host, id, spaceId, a, b } = await pair(files);
+		await stop(b);
+		// Deleted in batches small enough not to ask, recorded well apart (not a mass delete).
+		const t0 = Date.now();
+		for (let i = 0; i < paths.length; i += 20) {
+			const batch = paths.slice(i, i + 20);
+			await removeAll(a, batch);
+			await eventually(() => batch.every((p) => !live(a, p)), 5000, "A deleted a batch");
+			const index = a.engine.mirror!.index;
+			for (const e of index.all()) if (e.deleted && batch.includes(e.path)) index.files.get(e.id)!.set("mtime", t0 - (3 - i / 20) * 3_600_000);
+		}
+		await eventually(() => a.engine.currentStatus().unsent === 0, 5000, "A sent them");
+		const b2 = await start(host, id, spaceId, "B", {}, b.vault, b.store);
+		await eventually(() => hasNone(b2, paths), 8000, "B deleted them");
+		expect(b2.engine.currentStatus().heldDeletes).toBe(0);
 	});
 });
 

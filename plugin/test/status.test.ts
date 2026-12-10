@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { EngineStatus } from "../src/core/engine";
 import { statusBarText, statusLabel } from "../src/obsidian/status";
 
-const status = (s: Partial<EngineStatus>): EngineStatus => ({ conn: "online", ready: true, busy: false, unsent: 0, paused: false, ...s });
+const status = (s: Partial<EngineStatus>): EngineStatus => ({ conn: "online", ready: true, busy: false, unsent: 0, paused: false, heldDeletes: 0, ...s });
 
 describe("statusLabel", () => {
 	it("says synced, syncing or connecting", () => {
@@ -22,6 +22,7 @@ describe("statusLabel", () => {
 	it("says paused when the safety brake held changes back, online or not", () => {
 		expect(statusLabel(status({ paused: true }))).toEqual(["Paused", "paused"]);
 		expect(statusLabel(status({ paused: true, conn: "offline", unsent: 3 }))).toEqual(["Paused", "paused"]);
+		expect(statusLabel(status({ heldDeletes: 12 }))).toEqual(["Paused", "paused"]);
 	});
 
 	it("puts access problems first", () => {

@@ -67,6 +67,9 @@ Agreed 2026-11-23. Background and prior art: [research.md](research.md).
     are over half the settings files the device syncs, are held on that device until the person applies
     them or restores the files (the safety brake's two answers). The same measure brakes the startup
     reconcile. Confirmed deletes are marked `confirmed` in the index, so other devices don't ask again.
+  - The same thresholds hold back deletes arriving from another device (whatever version it runs), counting
+    those the other device recorded within a minute of each other. The person applies them or keeps their
+    copies, which revives the entries so every device gets the files back.
   - A plugin's code (main.js, manifest.json, styles.css) is only deleted when the plugin is uninstalled
     (Obsidian's list of installed plugins, else community-plugins.json); otherwise it's written back.
   - A config-folder scan missing several files lists the folder again 1.5 s later; only files missing
