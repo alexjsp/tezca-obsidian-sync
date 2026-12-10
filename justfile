@@ -41,7 +41,7 @@ check: typecheck lint test
 
 # Randomized multi-client simulation against the real server
 sim *args="--runs 5 --steps 200 --clients 4":
-  pnpm sim -- {{args}}
+  pnpm -C sim start {{args}}
 
 # Run the server locally (unclaimed; claim at http://localhost:8080/claim?code=dev)
 [no-exit-message]

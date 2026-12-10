@@ -229,9 +229,6 @@ importers:
       idb:
         specifier: ^8.0.3
         version: 8.0.4
-      lib0:
-        specifier: ^0.2.114
-        version: 0.2.120
       libsodium-wrappers:
         specifier: 0.8.4
         version: 0.8.4
@@ -257,9 +254,6 @@ importers:
       '@types/diff-match-patch':
         specifier: ^1.0.36
         version: 1.0.36
-      '@types/libsodium-wrappers':
-        specifier: ^0.7.14
-        version: 0.7.14
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.2
@@ -299,9 +293,6 @@ importers:
       fake-indexeddb:
         specifier: ^6.0.0
         version: 6.2.8
-      tezca-plugin:
-        specifier: workspace:*
-        version: link:../plugin
       tsx:
         specifier: ^4.20.0
         version: 4.23.15
@@ -918,9 +909,6 @@ packages:
 
   '@types/istanbul-reports@3.0.4':
     resolution: {integrity: sha512-pk2B1NWalF9toCRu6gjBzR69syFjP4Od8WRAX+0mmf9lAjCRicLOWc+ZrxZHx/0XRjotgkF9t6iaMJ+aXcOdZQ==}
-
-  '@types/libsodium-wrappers@0.7.14':
-    resolution: {integrity: sha512-5Kv68fXuXK0iDuUir1WPGw2R9fOZUlYlSAa0ztMcL0s0BfIDTqg9GXz8K30VJpPP3sxWhbolnQma2x+/TfkzDQ==}
 
   '@types/mocha@10.0.10':
     resolution: {integrity: sha512-xPyYSz1cMPnJQhl0CLMH68j3gprKZaTjG3s5Vi+fDgx+uhG9NOXwbVt52eFS8ECyXhyKcjDLCBEqBExKuiZb7Q==}
@@ -2816,8 +2804,6 @@ snapshots:
   '@types/istanbul-reports@3.0.4':
     dependencies:
       '@types/istanbul-lib-report': 3.0.3
-
-  '@types/libsodium-wrappers@0.7.14': {}
 
   '@types/mocha@10.0.10': {}
 
