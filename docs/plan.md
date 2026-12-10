@@ -267,8 +267,7 @@ devices; and a first mount compared disk against a share doc that hadn't downloa
   their devices mount it, private files stay on their host) and for a hostless guest joining, editing and
   pairing a second device. Server e2e tests cover guest redeem errors, profile limits, quota and roles.
 
-Not done in M4: guest management for admins (listing/removing guests); moving a hostless guest onto a host
-of their own later (they'd re-join their shares from the new host).
+Not done in M4: moving a hostless guest onto a host of their own later (they'd re-join their shares from the new host).
 
 ### M5: live Canvas and settings sync (built 2026-11-24)
 - **Live Canvas:** new `.canvas` files are doc-backed entries (`kind: "canvas"`). A Y.Doc holds nodes and edges
@@ -302,7 +301,7 @@ Not done in M5: a canvas open in Obsidian picks up remote changes when Obsidian 
 
 ## Status after M5 (2026-11-24)
 
-Tests: 67 plugin tests (mock host, real Go server, two real servers), Go tests with `-race`. Final simulator
+Tests (at the time): 67 plugin tests (mock host, real Go server, two real servers), Go tests with `-race`. Final simulator
 batch (250 steps, 4 clients, attachments and canvases): shared-folder mode 29/30, single-user 19/20. Every
 failure investigated during M2–M5 was a real bug and is fixed with a test, except two that didn't reproduce
 on rerun (each ≤ 1 in 4 on its seed):
