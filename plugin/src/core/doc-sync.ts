@@ -83,8 +83,15 @@ export class DocSync {
 		readonly docId: string,
 	) {
 		this.ydoc = new Y.Doc();
+		this.ydoc.on("update", this.markDirty);
 		this.ydoc.on("update", this.onLocalUpdate);
 	}
+
+	/** Something `save()` persists has changed since the last save (or load). */
+	private dirty = false;
+	private markDirty = () => {
+		this.dirty = true;
+	};
 
 	get key(): string {
 		return `${this.ctx.spaceId}/${this.docId}`;
@@ -112,10 +119,12 @@ export class DocSync {
 	async load(): Promise<void> {
 		const rec = await this.ctx.store.getDoc(this.key);
 		if (!rec) return;
+		const dirty = this.dirty;
 		this.ydoc.transact(() => {
 			if (rec.state.length) Y.applyUpdate(this.ydoc, rec.state, REMOTE_ORIGIN);
 			for (const u of rec.pending) Y.applyUpdate(this.ydoc, u, REMOTE_ORIGIN);
 		}, REMOTE_ORIGIN);
+		this.dirty = dirty; // what was just loaded is what's stored
 		this.lastSeq = BigInt(rec.lastSeq);
 		this.maxEpoch = rec.maxEpoch ?? 0;
 		this.pending = rec.pending.map((u) => ({ update: u, ref: null }));
@@ -281,18 +290,20 @@ export class DocSync {
 		const idx = this.pending.findIndex((p) => p.ref === a.ref);
 		if (idx === -1) return;
 		this.pending = this.pending.filter((p) => p.ref !== a.ref);
+		this.dirty = true;
 		if (a.seq === this.lastSeq + 1n) this.setSeq(a.seq);
 		if (!this.pending.length) {
 			// (Unless something was typed while saving: that edit is still unsent.)
 			void this.save().then(() => {
 				if (!this.pending.length) this.ctx.notePending(this.docId, false);
 			});
+		} else {
+			if (a.seq > this.lastSeq + 1n) this.resync(`ack gap: have ${this.lastSeq}, ack ${a.seq}`);
+			this.scheduleSave();
 		}
-		else if (a.seq > this.lastSeq + 1n) this.resync(`ack gap: have ${this.lastSeq}, ack ${a.seq}`);
 		this.sinceSnapshot.count++;
 		this.editedSinceSnapshot = true;
 		this.scheduleVersion();
-		this.scheduleSave();
 		this.maybeSnapshot();
 	}
 
@@ -455,6 +466,7 @@ export class DocSync {
 
 	private setSeq(seq: bigint) {
 		this.lastSeq = seq;
+		this.dirty = true;
 		this.seqChanged.emit(seq);
 	}
 
@@ -471,13 +483,20 @@ export class DocSync {
 			clearTimeout(this.saveTimer);
 			this.saveTimer = null;
 		}
+		if (!this.dirty) return; // the store already holds this state
+		this.dirty = false;
 		const rec: DocRecord = {
 			state: Y.encodeStateAsUpdate(this.ydoc),
 			lastSeq: this.lastSeq.toString(),
 			maxEpoch: this.maxEpoch,
 			pending: this.pending.length ? [Y.mergeUpdates(this.pending.map((p) => p.update))] : [],
 		};
-		await this.ctx.store.putDoc(this.key, rec);
+		try {
+			await this.ctx.store.putDoc(this.key, rec);
+		} catch (e) {
+			this.dirty = true; // try again next time
+			throw e;
+		}
 		this.ctx.noteSaved(this.docId, this.lastSeq);
 	}
 
@@ -495,6 +514,7 @@ export class DocSync {
 		await this.save();
 		this.closed = true;
 		this.ydoc.off("update", this.onLocalUpdate);
+		this.ydoc.off("update", this.markDirty);
 		this.ydoc.destroy();
 	}
 }

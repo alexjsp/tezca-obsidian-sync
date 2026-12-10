@@ -213,3 +213,47 @@ describe("DocSync unsent edits", () => {
 		await doc.close();
 	});
 });
+
+describe("doc persistence", () => {
+	it("writes the doc to the store only when something changed", async () => {
+		const me = identityFromSeed(randomBytes(32));
+		const f = fakeSpace(me);
+		const k0 = newSpaceKey();
+		f.keys.set(0, k0);
+		f.trusted.add(0);
+		const store = f.ctx.store as MemoryStore;
+		let writes = 0;
+		const put = store.putDoc.bind(store);
+		store.putDoc = (k, r) => (writes++, put(k, r));
+
+		const doc = new DocSync(f.ctx, DOC);
+		await doc.save();
+		expect(writes).toBe(0); // nothing to keep yet
+		doc.connect();
+		doc.handleUpdates(updates(update(me, k0, 0, 1, "a")));
+		await doc.save();
+		expect(writes).toBe(1);
+		await doc.save();
+		expect(writes).toBe(1);
+
+		// A local edit, then its ack (which saves straight away).
+		doc.ydoc.getMap("m").set("b", true);
+		await doc.save();
+		expect(writes).toBe(2);
+		await new Promise((r) => queueMicrotask(() => r(null)));
+		const push = f.sent.filter((m) => m.case === "pushUpdate").at(-1)!.value as { ref: number };
+		doc.handleAck({ ref: push.ref, seq: 2n } as Ack);
+		await new Promise((r) => setTimeout(r, 400)); // past any scheduled save
+		expect(writes).toBe(3);
+		await doc.close();
+		expect(writes).toBe(3);
+
+		// Loading what was stored and closing again writes nothing.
+		const again = new DocSync(f.ctx, DOC);
+		await again.load();
+		expect(text(again)).toBe("ab");
+		expect(again.lastSeq).toBe(2n);
+		await again.close();
+		expect(writes).toBe(3);
+	});
+});
