@@ -373,15 +373,19 @@ export class SyncEngine {
 			await this.unmountNow(id, m === undefined);
 			// Moved on another device: move the folder here too before remounting, or the share
 			// would see its files missing at the new path (and the old folder would turn private).
-			if (m && (await this.opts.vault.exists(sh.mount)) && !(await this.opts.vault.exists(m.path))) {
-				try {
-					await this.opts.vault.rename(sh.mount, m.path);
-				} catch (e) {
-					log.warn(`could not move ${sh.mount} to ${m.path}`, e);
-				}
-			}
+			if (m) await this.followMount(sh.mount, m.path);
 		}
 		for (const m of want.values()) if (!this.shares.has(m.spaceId)) void this.mountShare(m);
+	}
+
+	/** A mount moved on another device: move its folder here too (unless it's already there). */
+	private async followMount(from: string, to: string): Promise<void> {
+		if (!(await this.opts.vault.exists(from)) || (await this.opts.vault.exists(to))) return;
+		try {
+			await this.opts.vault.rename(from, to);
+		} catch (e) {
+			log.warn(`could not move ${from} to ${to}`, e);
+		}
 	}
 
 	private async unmountNow(spaceId: string, rescan: boolean): Promise<void> {
@@ -406,6 +410,7 @@ export class SyncEngine {
 		if (this.starting.has(m.spaceId) || this.stopped) return;
 		this.starting.add(m.spaceId);
 		const l = this.link(this.hostOf(m));
+		let moved = false;
 		try {
 			let info = l.infos.get(m.spaceId) ?? (await this.cachedInfo(m.spaceId));
 			// No info yet, or none of our wrapped keys for the current epoch (another of our devices
@@ -419,6 +424,14 @@ export class SyncEngine {
 				info = l.infos.get(m.spaceId) ?? null;
 			}
 			const fresh = !(await this.opts.store.get(`mirror/${m.spaceId}`));
+			// Moved meanwhile (the mount sync that saw it skipped us, as we were starting): open it
+			// at its new place, with its folder moved there too, or it would look deleted.
+			const now = this.mounts?.get(m.spaceId);
+			if (!now) return;
+			if (now.path !== m.path) {
+				await this.followMount(m.path, now.path);
+				m = now;
+			}
 			if (!fresh && !(await this.opts.vault.exists(m.path))) {
 				// The mount folder was deleted while we weren't running: that unmounts the share
 				// here (as it would live), it must not delete the share's files for everyone.
@@ -445,9 +458,16 @@ export class SyncEngine {
 				await waitOnline(l.conn, 24 * 3600_000);
 				await this.waitForServerState(l, space, 120_000);
 			} else await this.waitForServerState(l, space, this.opts.startupWaitMs ?? 8000);
-			if (this.stopped || this.mounts?.get(m.spaceId)?.path !== m.path) {
+			const to = this.mounts?.get(m.spaceId)?.path;
+			if (this.stopped || to !== m.path) {
+				mirror.suspend();
 				await mirror.stop();
 				await space.stop();
+				// Moved while we were opening it: follow the move, then open it there (below).
+				if (!this.stopped && to !== undefined) {
+					await this.followMount(m.path, to);
+					moved = true;
+				}
 				return;
 			}
 			this.shares.set(m.spaceId, { spaceId: m.spaceId, host: l.host, mount: m.path, space, mirror });
@@ -461,6 +481,7 @@ export class SyncEngine {
 			this.notices.emit({ kind: "error", message: `Couldn't open the shared folder "${m.path}": ${(e as Error).message}` });
 		} finally {
 			this.starting.delete(m.spaceId);
+			if (moved && this.mounts?.get(m.spaceId)) this.syncMounts();
 		}
 	}
 
