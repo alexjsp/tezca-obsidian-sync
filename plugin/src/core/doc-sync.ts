@@ -134,6 +134,9 @@ export class DocSync {
 	 */
 	readonly replaced = new Emitter<{ old: Y.Doc; reason: RejectReason }>();
 
+	/** Unsent local changes wait for the doc to change again, or the next connect (see holdPending). */
+	private pendingHeld = false;
+
 	constructor(
 		readonly ctx: SpaceContext,
 		readonly docId: string,
@@ -203,6 +206,7 @@ export class DocSync {
 	connect(): void {
 		if (this.closed) return;
 		for (const p of this.pending) p.ref = null;
+		this.pendingHeld = false;
 		this.snapshotInFlight = null;
 		// The backlog comes again: try it with the keys (and trust) we have now.
 		this.waitingForKey = false;
@@ -462,6 +466,7 @@ export class DocSync {
 
 	private onLocalUpdate = (update: Uint8Array, origin: unknown) => {
 		if (origin === REMOTE_ORIGIN || this.closed) return;
+		this.pendingHeld = false;
 		this.pending.push({ update, ref: null });
 		if (this.pending.length === 1) this.ctx.notePending(this.docId, true);
 		this.scheduleSave();
@@ -474,6 +479,14 @@ export class DocSync {
 		}
 	};
 
+	/**
+	 * Don't send the unsent local changes until the doc changes again or the next connect: the host
+	 * just refused them, and offering the same again right away would only be refused again.
+	 */
+	holdPending(): void {
+		this.pendingHeld = true;
+	}
+
 	/** Try sending unsent local updates again (e.g. after a key arrived). */
 	retryPush(): void {
 		this.flushPending();
@@ -482,7 +495,7 @@ export class DocSync {
 	private flushPending() {
 		if (!this.subscribed || this.ctx.conn.status !== "online" || !this.ctx.canWrite()) return;
 		// Starting over (see discardLocal), or the host is refusing this space's writes for now.
-		if (this.rebuilding || this.ctx.writesHeld()) return;
+		if (this.rebuilding || this.ctx.writesHeld() || this.pendingHeld) return;
 		const unsent = this.pending.filter((p) => p.ref === null);
 		if (!unsent.length) return;
 		const epoch = this.ctx.currentEpoch();

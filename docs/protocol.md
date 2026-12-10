@@ -257,7 +257,11 @@ lock, sends the backlog, and registers the subscriber atomically.
   then drops the doc's unacknowledged updates, fetches the doc again from seq 0 into a new `Y.Doc`
   (a new Yjs client id, so the refused update's ids are never reused), and keeps its own version
   as a local-only conflict copy. `FORBIDDEN` first re-reads the role: a viewer's unsent updates
-  get the same treatment, and a removed member's share is unmounted with its files kept.
+  get the same treatment, and a removed member's share is unmounted with its files kept. When the
+  server holds nothing for the doc (seq 0, or empty content), there's nothing to go back to: the
+  plugin puts its own text into the new `Y.Doc` instead, so the file stays as it is with no copy.
+  After `TOO_LARGE` that text goes again in pieces; otherwise (or if the same text is refused
+  again) it waits until the doc changes or the next connect, with one notice.
 
 `PutSnapshot{ref, space_id, doc_id, base_seq, epoch, payload, sig}`:
 - Same role, epoch and signature checks, with `≤ 16 MiB`.

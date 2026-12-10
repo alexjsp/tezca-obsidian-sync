@@ -211,6 +211,10 @@ export class DiskMirror {
 	private retryIds = new Set<string>();
 	private retryTimer: ReturnType<typeof setTimeout> | null = null;
 	private tooLarge = new Set<string>();
+	/** Doc id → fingerprint of the text last kept after the host refused it (see keepUnsynced). */
+	private refusedText = new Map<string, string>();
+	/** Doc ids whose refused text has been reported (see keepUnsynced): once each. */
+	private refusedNoticed = new Set<string>();
 	/** Entry id → hash of its local version being uploaded (not yet recorded in the index). */
 	private unsyncedBlob = new Map<string, string>();
 	/** Entry ids whose last verify failed with an error (already reported to the user). */
@@ -736,6 +740,7 @@ export class DiskMirror {
 	 * bring the note back in step with everyone else's.
 	 */
 	private onDocReplaced(docId: string, doc: DocSync, old: Y.Doc, reason: RejectReason) {
+		if (this.keepUnsynced(docId, doc, old, reason)) return void this.docReplaced.emit(doc);
 		void this.enqueue(async () => {
 			const e = this.index.get(docId);
 			if (!e || e.deleted || !isDocKind(e.kind)) return;
@@ -751,6 +756,53 @@ export class DiskMirror {
 			this.touch(docId);
 		});
 		this.docReplaced.emit(doc);
+	}
+
+	/**
+	 * The host refused this device's changes to a note it has nothing for (it never synced, or the
+	 * server holds it empty): going back to the server's version would empty the note, and the
+	 * conflict copy would hold all of it. Put this device's text into the fresh doc instead, before
+	 * open editors rebind to it, so the file and the editors stay as they are, and no copy is made.
+	 * A change refused for its size is offered again, in pieces each push can carry (applyTextDiff);
+	 * anything else, or the same text refused again, waits until the note changes or the next
+	 * connect, with one notice. Returns false to go back to the server's version as usual.
+	 */
+	private keepUnsynced(docId: string, doc: DocSync, old: Y.Doc, reason: RejectReason): boolean {
+		if (reason === "forbidden") return false; // view-only now: the synced version wins, as for any edit
+		const e = this.index.get(docId);
+		if (!e || e.deleted || !isDocKind(e.kind)) return false;
+		const model = contentModel(e.kind);
+		if (doc.lastSeq !== 0n && !model.same(model.read(doc), "")) return false;
+		const mine = model.read({ ydoc: old } as DocSync);
+		if (model.same(mine, "")) return false;
+		const vp = this.toVault(e.path);
+		const print = fingerprint(mine);
+		const again = this.refusedText.get(docId) === print;
+		this.refusedText.set(docId, print);
+		try {
+			model.write(doc, mine, null);
+		} catch (err) {
+			log.warn(`could not keep ${vp} as it is after the host refused it`, err);
+			return false;
+		}
+		if (reason === "too-large" && !again) {
+			log.info(`${vp} was too large to sync in one change; offering it again in pieces`);
+		} else {
+			doc.holdPending();
+			if (!this.refusedNoticed.has(docId)) {
+				this.refusedNoticed.add(docId);
+				this.notices.emit({
+					kind: "error",
+					message: `"${vp}" couldn't be synced because ${REFUSED[reason]}. It's kept on this device as it is.${reason === "quota" ? " Ask the server's admin for more room." : ""}`,
+					paths: [vp],
+				});
+			}
+		}
+		void this.enqueue(async () => {
+			await this.setBaseline(docId, e.path, mine);
+			this.touch(docId);
+		});
+		return true;
 	}
 
 	private conflictCopyPath(vaultPath: string, n: number): string {

@@ -69,6 +69,53 @@ describe("notes larger than one push", () => {
 	});
 });
 
+describe("a refused note the server has nothing for", () => {
+	it("stays as it is, with no conflict copy, and a change refused for its size syncs in pieces", async () => {
+		const { host, a, b, notices } = await pair();
+		await a.vault.userWrite("Empty.md", "");
+		await converged(a, b);
+		const docId = a.engine.mirror!.docIdFor("Empty.md")!;
+		expect(host.spaces.get(a.engine.space!.spaceId)!.docs.get(docId)?.latest ?? 0n).toBe(0n);
+
+		// The incident: one change too large for the host to a note that never synced.
+		const big = "transcript\n" + "y".repeat(LIMIT * 3);
+		await paste(a, "Empty.md", big);
+
+		await eventually(() => b.vault.files.get("Empty.md") === big, 10_000, "B has the note");
+		expect(a.vault.files.get("Empty.md")).toBe(big);
+		expect(copies(a)).toEqual([]);
+		expect(notices).toEqual([]);
+		expect(host.pushSizes.get(docId)!.some((n) => n > LIMIT)).toBe(true); // it was refused once
+		await converged(a, b);
+	});
+
+	it("stays as it is when the host keeps refusing it, says so once, and doesn't push it again until reconnecting", async () => {
+		const { host, id, a, b, notices } = await pair();
+		host.overQuota.add(b64u(id.signPk));
+		const text = "a new note, written over the quota";
+		await a.vault.userWrite("New.md", text);
+		await eventually(() => notices.some((n) => n.kind === "error"), 8000, "notice");
+		const docId = a.engine.mirror!.docIdFor("New.md")!;
+		const pushes = host.pushSizes.get(docId)!.length;
+		await new Promise((r) => setTimeout(r, 1500));
+		await a.engine.idle();
+
+		expect(a.vault.files.get("New.md")).toBe(text);
+		expect(copies(a)).toEqual([]);
+		expect(notices).toEqual([
+			{ kind: "error", message: `"New.md" couldn't be synced because you're over your storage quota on this server. It's kept on this device as it is. Ask the server's admin for more room.`, paths: ["New.md"] },
+		]);
+		expect(host.pushSizes.get(docId)!.length).toBe(pushes);
+
+		// With room again (and a reconnect), it syncs.
+		host.overQuota.clear();
+		host.dropAll();
+		await eventually(() => b.vault.files.get("New.md") === text, 10_000, "B has the note");
+		expect(a.vault.files.get("New.md")).toBe(text);
+		expect(notices).toHaveLength(1);
+	});
+});
+
 describe("updates the host refuses", () => {
 	it("keeps a change too large to sync as a conflict copy, and the note converges again", async () => {
 		const { a, b, notices } = await pair();
