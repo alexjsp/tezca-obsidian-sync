@@ -315,7 +315,7 @@ export class DiskMirror {
 			.catch((e) => {
 				if (e instanceof DiskChanged) return this.touchPath(e.vaultPath);
 				log.error("mirror task failed", e);
-				this.notices.emit({ kind: "error", message: String(e) });
+				this.notices.emit({ kind: "error", message: `Couldn't sync a change: ${e instanceof Error ? e.message : String(e)}` });
 			})
 			.finally(() => {
 				this.queueDepth--;

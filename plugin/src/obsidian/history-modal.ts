@@ -85,15 +85,10 @@ export class HistoryModal extends Modal {
 				return;
 			}
 			for (const p of points) {
-				const item = this.listEl.createDiv({ cls: "tezca-history-item", text: when(p.at) });
+				const item = this.listItem(when(p.at), () => void this.showPoint(e.id, p));
 				const what = p.kind === "version" ? "Saved version" : p.kind === "edits" ? "After edits" : `Before a large deletion (−${chars(p.removed ?? 0)})`;
 				item.createDiv({ cls: "tezca-history-meta", text: p.kind === "version" ? what : `${what} · ${chars(p.size)}` });
 				if (p.kind === "before-deletion") item.addClass("tezca-history-warn");
-				item.onclick = () => {
-					this.listEl.findAll(".is-active").forEach((el) => el.removeClass("is-active"));
-					item.addClass("is-active");
-					void this.showPoint(e.id, p);
-				};
 			}
 		} catch (err) {
 			log.warn("history load failed", err);
@@ -112,7 +107,7 @@ export class HistoryModal extends Modal {
 			this.viewEl.empty();
 			new Setting(this.viewEl)
 				.setName(when(p.at))
-				.setDesc(old === current ? "Same as the current text." : "Restoring removes the red text and brings back the green text.")
+				.setDesc(old === current ? "Same as the current text." : "Restoring removes the struck-through red text and brings back the underlined green text.")
 				.addButton((b) =>
 					b.setButtonText("Copy text").onClick(async () => {
 						new Notice((await copyText(old, this.contentEl)) ? "Copied" : "Couldn't copy");
@@ -138,15 +133,31 @@ export class HistoryModal extends Modal {
 	private loadBlob(id: string, refs: BlobRef[]) {
 		this.listEl.empty();
 		refs.forEach((r, i) => {
-			const item = this.listEl.createDiv({ cls: "tezca-history-item", text: i === 0 ? "Current version" : when(r.mtime ?? 0) });
+			const item = this.listItem(i === 0 ? "Current version" : when(r.mtime ?? 0), () => void this.showBlobVersion(id, r, i === 0));
 			item.createDiv({ cls: "tezca-history-meta", text: size(r.size) });
-			item.onclick = () => {
-				this.listEl.findAll(".is-active").forEach((el) => el.removeClass("is-active"));
-				item.addClass("is-active");
-				void this.showBlobVersion(id, r, i === 0);
-			};
 		});
 		if (refs.length < 2) this.viewEl.setText("No earlier versions yet.");
+	}
+
+	/** A version in the list: selectable by click, or by Enter/Space when focused. */
+	private listItem(text: string, show: () => void): HTMLElement {
+		const item = this.listEl.createDiv({ cls: "tezca-history-item", text, attr: { role: "button", tabindex: "0" } });
+		const select = () => {
+			for (const el of this.listEl.findAll(".is-active")) {
+				el.removeClass("is-active");
+				el.removeAttribute("aria-current");
+			}
+			item.addClass("is-active");
+			item.setAttr("aria-current", "true");
+			show();
+		};
+		item.onclick = select;
+		item.onkeydown = (ev) => {
+			if (ev.key !== "Enter" && ev.key !== " ") return;
+			ev.preventDefault();
+			select();
+		};
+		return item;
 	}
 
 	private async showBlobVersion(id: string, ref: BlobRef, isCurrent: boolean) {
@@ -199,12 +210,14 @@ export class DeletedFilesModal extends Modal {
 	constructor(
 		app: App,
 		private readonly mirror: DiskMirror,
+		/** Where the list is from, e.g. `in "Trip"`. */
+		private readonly where: string,
 	) {
 		super(app);
 	}
 
 	onOpen() {
-		this.setTitle("Recently deleted");
+		this.setTitle(`Recently deleted ${this.where}`);
 		this.render();
 	}
 

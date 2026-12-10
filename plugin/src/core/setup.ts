@@ -59,6 +59,28 @@ export function httpAuth(identity: Identity, method: string, pathWithQuery: stri
 	return `Tezca pk=${b64u(identity.signPk)}, ts=${ts}, sig=${b64u(sig)}`;
 }
 
+/**
+ * What to tell a person about a failed setup step: the host's terse errors that have a clear next
+ * step become that step; anything else keeps its own message. `host` names the host in the text.
+ */
+export function friendlyError(e: unknown, host?: string): string {
+	const msg = e instanceof Error ? e.message : String(e);
+	if (/^invite (not found|expired|expired or revoked|already redeemed)$/.test(msg))
+		return "This invite link was already used or has expired. Ask the person who sent it for a new one.";
+	if (msg === "pairing not found") return "Pairing links work once and expire after 15 minutes. Create a new one on your other device.";
+	if (msg === "timestamp outside allowed skew") return "This device's clock is wrong. Set it to update automatically and try again.";
+	if (msg === "timed out connecting to host") {
+		let where = "the host";
+		try {
+			if (host) where = new URL(normalizeHost(host)).host;
+		} catch {
+			where = host!;
+		}
+		return `Couldn't reach ${where}. Check the address and that the server is running.`;
+	}
+	return msg;
+}
+
 export class HttpError extends Error {
 	constructor(
 		public status: number,

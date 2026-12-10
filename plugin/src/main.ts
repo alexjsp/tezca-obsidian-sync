@@ -21,6 +21,7 @@ import {
 	ShareApi,
 	accountSpaces,
 	createRootSpace,
+	friendlyError,
 	hostRoleName,
 	httpResponse,
 	linkParams,
@@ -143,31 +144,50 @@ export default class TezcaPlugin extends Plugin {
 
 		this.registerObsidianProtocolHandler("tezca", (params) => void this.handleDeepLink(params));
 
-		this.addCommand({ id: "reconnect", name: "Reconnect to sync host", callback: () => this.engine?.conn.reconnectNow() });
+		this.addCommand({
+			id: "reconnect",
+			name: "Reconnect to sync host",
+			checkCallback: (checking) => {
+				const engine = this.engine;
+				if (!engine) return false;
+				if (!checking) engine.conn.reconnectNow();
+				return true;
+			},
+		});
 		this.addCommand({ id: "pair-device", name: "Pair another device", callback: () => void this.pairDevice() });
 		this.addCommand({
 			id: "force-reconcile",
 			name: "Force full reconcile (apply changes the safety brake paused)",
-			callback: async () => {
+			checkCallback: (checking) => {
 				const engine = this.engine;
-				if (!engine) return;
-				const ok = await confirm(
-					this.app,
-					"Force full reconcile?",
-					"Files missing or changed on this device will be deleted or overwritten on all your devices (deleted files stay in Recently deleted).",
-					"Apply",
-				);
-				if (!ok) return;
-				await engine.forceReconcile();
-				new Notice("Tezca: reconciled.");
+				if (!engine) return false;
+				if (!checking)
+					void (async () => {
+						const ok = await confirm(
+							this.app,
+							"Force full reconcile?",
+							"Files missing or changed on this device will be deleted or overwritten on all your devices (deleted files stay in Recently deleted).",
+							"Apply",
+							true,
+						);
+						if (!ok) return;
+						await engine.forceReconcile();
+						new Notice("Tezca: reconciled.");
+					})();
+				return true;
 			},
 		});
 		this.addCommand({
 			id: "restore-missing",
 			name: "Restore files missing from this device",
-			callback: () => {
-				this.engine?.restoreMissing();
-				new Notice("Tezca: restoring missing files…");
+			checkCallback: (checking) => {
+				const engine = this.engine;
+				if (!engine) return false;
+				if (!checking) {
+					engine.restoreMissing();
+					new Notice("Tezca: restoring missing files…");
+				}
+				return true;
 			},
 		});
 		this.addCommand({ id: "show-recovery-phrase", name: "Show recovery key", callback: () => void this.showRecoveryKey() });
@@ -190,7 +210,16 @@ export default class TezcaPlugin extends Plugin {
 				const file = this.app.workspace.getActiveFile();
 				const mirror = (file ? this.engine?.spaceFor(file.path) : this.engine?.root)?.mirror;
 				if (!mirror?.isReady) return false;
-				if (!checking) new DeletedFilesModal(this.app, mirror).open();
+				if (!checking) {
+					const share = file ? this.engine?.spaceFor(file.path) : null;
+					const scope =
+						share && share !== this.engine?.root
+							? `in "${share.space.meta?.name ?? share.mount}"`
+							: this.engine?.mounts?.all().length
+								? "in this vault (outside shared folders)"
+								: "in this vault";
+					new DeletedFilesModal(this.app, mirror, scope).open();
+				}
 				return true;
 			},
 		});
@@ -447,7 +476,11 @@ export default class TezcaPlugin extends Plugin {
 			new Notice(`Tezca: ${n.message}`, n.kind === "brake" ? 0 : 8000);
 		});
 		engine.conn.statusChanged.on((s) => {
-			if (s === "unauthorized") new Notice("Tezca: the host rejected this device's identity.", 10000);
+			if (s === "unauthorized")
+				new Notice(
+					`Tezca: the host rejected this device's identity. This account may have been removed from ${hostName(this.settings.host)}. Ask its admin, or restore with your recovery key in Settings → Tezca Sync.`,
+					10000,
+				);
 			if (s === "update-required") new Notice("Tezca: the host runs a different protocol version. Update the plugin or the server.", 10000);
 		});
 		this.renderStatus();
@@ -479,7 +512,7 @@ export default class TezcaPlugin extends Plugin {
 
 	/** "Settings changed elsewhere" notice; tapping it saves sync state and reloads Obsidian. */
 	private reloadNotice() {
-		const notice = new Notice("Tezca: settings changed on another device. Tap here to reload Obsidian and apply them.", 15000);
+		const notice = new Notice(`Tezca: settings changed on another device. ${Platform.isMobile ? "Tap" : "Click"} here to reload Obsidian and apply them.`, 15000);
 		notice.noticeEl.addEventListener("click", () => {
 			void (async () => {
 				await this.stopEngine();
@@ -553,7 +586,7 @@ export default class TezcaPlugin extends Plugin {
 		if (!ok) return;
 		try {
 			const spaceId = await engine.shareFolder(path, name);
-			new Notice(`"${name}" is now a shared folder`);
+			new Notice(`Tezca: "${name}" is now a shared folder`);
 			const open = () => {
 				if (engine.shares.has(spaceId)) new ShareModal(this.app, engine, spaceId, this.installer).open();
 				else window.setTimeout(open, 300);
@@ -571,7 +604,7 @@ export default class TezcaPlugin extends Plugin {
 		if (!engine) throw new Error("Tezca isn't running. Check its settings, then open the invite link again.");
 		const path = await engine.joinShare(token, secret, (n) => this.askMountPath(n), host);
 		if (!path) return;
-		new Notice(`Joined. The shared folder is at "${path}".`);
+		new Notice(`Tezca: joined. The shared folder is at "${path}".`);
 		void this.offerRecommendedPlugins(engine, path);
 	}
 
@@ -646,7 +679,7 @@ export default class TezcaPlugin extends Plugin {
 			this.settingTab.display();
 		} catch (e) {
 			log.error("guest join failed", e);
-			new Notice(`Tezca: couldn't finish joining: ${(e as Error).message}. Tezca will try again the next time Obsidian starts, or open the invite link again.`, 10000);
+			new Notice(`Tezca: couldn't finish joining: ${reason(e, this.settings.host)}. Tezca will try again the next time Obsidian starts, or open the invite link again.`, 10000);
 		} finally {
 			this.finishingGuestJoin = false;
 		}
@@ -664,7 +697,7 @@ export default class TezcaPlugin extends Plugin {
 			const path = await engine.joinShare(join.token, join.k, (n) => this.askMountPath(n), join.host);
 			await this.clearPendingGuestJoin();
 			if (!path) return;
-			new Notice(`Joined. The shared folder is at "${path}".`);
+			new Notice(`Tezca: joined. The shared folder is at "${path}".`);
 			void this.offerRecommendedPlugins(engine, path);
 		} catch (e) {
 			log.error("joining the invited shared folder failed", e);
@@ -674,7 +707,7 @@ export default class TezcaPlugin extends Plugin {
 				new Notice(`Tezca: couldn't join the shared folder: ${e.message}. Ask for a new invite link.`, 10000);
 				return;
 			}
-			new Notice(`Tezca: couldn't join the shared folder: ${(e as Error).message}. Tezca will try again the next time Obsidian starts.`, 10000);
+			new Notice(`Tezca: couldn't join the shared folder: ${reason(e, this.settings.host)}. Tezca will try again the next time Obsidian starts.`, 10000);
 		} finally {
 			this.mountingPendingJoin = false;
 		}
@@ -723,7 +756,7 @@ export default class TezcaPlugin extends Plugin {
 
 	async handleDeepLink(params: ObsidianProtocolData) {
 		const link = parseDeepLink(params as unknown as Record<string, string>);
-		if (!link) return new Notice("Tezca: unrecognised link");
+		if (!link) return new Notice("Tezca: that isn't a Tezca setup link, or it was cut off. Copy the whole link and try again.");
 		try {
 			// Nothing is contacted until the user has seen which host the link is for.
 			if (!(await this.confirmLink(link.action, link.host))) return;
@@ -733,7 +766,7 @@ export default class TezcaPlugin extends Plugin {
 			else await this.acceptPairing(link.host, link.id ?? "", link.k ?? "");
 		} catch (e) {
 			log.error(e);
-			new Notice(`Tezca: ${(e as Error).message}`, 10000);
+			new Notice(`Tezca: ${friendlyError(e, link.host)}`, 10000);
 		}
 	}
 
@@ -761,7 +794,7 @@ export default class TezcaPlugin extends Plugin {
 			message += ` Warning: ${where} doesn't use HTTPS, so anyone on the network between you could read or change what's sent, including the keys that unlock your notes.`;
 			ok = `${ok} without HTTPS`;
 		}
-		return confirm(this.app, title, message, ok);
+		return confirm(this.app, title, message, ok, !isSecureHost(host) && (action === "claim" || action === "pair"));
 	}
 
 	private async confirmReplace(): Promise<boolean> {
@@ -880,7 +913,7 @@ export default class TezcaPlugin extends Plugin {
 			const id = identityFromSeed(seedFromRecovery(v.phrase));
 			await this.connectSpace(normalizeHost(v.host), id, "member");
 		} catch (e) {
-			new Notice(`Tezca: ${(e as Error).message}`, 10000);
+			new Notice(`Tezca: ${friendlyError(e, v.host)}`, 10000);
 		}
 	}
 
@@ -918,7 +951,7 @@ export default class TezcaPlugin extends Plugin {
 				"This link carries your identity key. It works once and expires in 15 minutes. Don't share it.",
 			).open();
 		} catch (e) {
-			new Notice(`Tezca: could not create pairing link: ${(e as Error).message}`);
+			new Notice(`Tezca: could not create pairing link: ${friendlyError(e, this.settings.host)}`);
 		}
 	}
 
@@ -940,13 +973,13 @@ export default class TezcaPlugin extends Plugin {
 
 	async showRecoveryKey() {
 		const id = this.identity ?? (await this.loadIdentity());
-		if (!id) return new Notice("Tezca: no identity on this device.");
+		if (!id) return new Notice("Tezca: this device isn't set up yet, so there's no recovery key to show.");
 		if (!(await confirm(this.app, "Show recovery key?", "Make sure nobody can see your screen.", "Show"))) return;
 		new RecoveryKeyModal(this.app, recoveryKey(id.seed)).open();
 	}
 
 	async disconnect() {
-		if (!(await confirm(this.app, "Disconnect this vault?", "Sync stops on this device. Your files stay as they are. You can reconnect later with a pairing link or your recovery key.", "Disconnect"))) return;
+		if (!(await confirm(this.app, "Disconnect this vault?", "Sync stops on this device. Your files stay as they are. You can reconnect later with a pairing link or your recovery key.", "Disconnect", true))) return;
 		await this.stopEngine();
 		this.settings.spaceId = "";
 		this.settings.host = "";
@@ -958,6 +991,11 @@ export default class TezcaPlugin extends Plugin {
 	identityFingerprint(): string {
 		return this.identity ? keyFingerprint(this.identity.signPk) : "";
 	}
+}
+
+/** An error's friendlyError() text without its closing full stop, to go mid-sentence. */
+function reason(e: unknown, host: string): string {
+	return friendlyError(e, host).replace(/\.$/, "");
 }
 
 /** A host URL as people read it: "notes.example.com". */

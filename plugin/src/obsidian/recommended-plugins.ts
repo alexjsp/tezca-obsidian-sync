@@ -139,7 +139,7 @@ export class InstallRecommendedModal extends Modal {
 						}
 						this.close();
 						const done = selected.size - failed.length;
-						if (done) new Notice(`Installed and enabled ${done} plugin${done === 1 ? "" : "s"}.`);
+						if (done) new Notice(`Tezca: installed and enabled ${done} plugin${done === 1 ? "" : "s"}.`);
 						for (const f of failed) new Notice(`Tezca: ${f}`, 10000);
 					}),
 			);
