@@ -12,6 +12,23 @@ Tezca keeps your Obsidian vault in sync across your devices as you type, and let
 - **History you can trust:** restore any note to any point in the last 30 days, bring back deleted files, and get a local safety copy whenever sync would remove a lot of a file. If a lot of files changed or went missing while Tezca wasn't running, sync pauses and asks before passing that on to your other devices.
 - **Yours:** one small Docker container on your own hardware. Nothing else to run.
 
+## Why Tezca?
+
+Tezca is for people who want live, shared editing in Obsidian without anyone else's server being able to read their notes.
+
+| | Tezca | Obsidian Sync | Self-hosted LiveSync | Relay | Syncthing |
+|---|---|---|---|---|---|
+| Where your notes go | Your server | Obsidian's servers | Your CouchDB or S3 storage, or peer to peer | Relay's servers, or a Relay server of your own | Straight between your devices |
+| End-to-end encrypted | Always | By default | Optional | No (encrypted in transit and at rest) | No (encrypted in transit) |
+| See others type, with cursors | Yes | No | No | Yes | No |
+| Sharing with other people | Folders, as owner, editor or viewer, even across servers | Whole vaults, up to 20 people, each with a subscription | No | Folders, with roles | Folders, device to device |
+| Two edits to one note at once | Merged | Merged | Simple ones merged | Merged | A conflict copy |
+| Cost | Free, on your own hardware | $4–10 a month per person | Free, plus your storage | Free for small groups, then paid plans | Free |
+
+All of them work on iPhone, iPad and Android, though Syncthing has no official iOS app and relies on third-party ones there. Pick **Obsidian Sync** if you'd rather not run a server and don't need to see each other type. Pick **Relay** if live collaboration matters most and end-to-end encryption doesn't. Pick **LiveSync** if you'd like a choice of backends, peer to peer included. Pick **Syncthing** if you only sync your own devices and want no server at all.
+
+Other products' details are as of December 2026, from their own websites and documentation.
+
 ## Getting started
 
 You need two things: the **Tezca server** running somewhere your devices can reach, and the **Tezca plugin** in Obsidian on each device.
