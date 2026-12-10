@@ -3,6 +3,11 @@ import { TFile, TFolder, normalizePath, type App, type EventRef, type Stat, type
 import { BACKUP_DIR, backupPath, type VaultAdapter, type VaultEvent, type VaultItem } from "../core/vault";
 import { log } from "../core/util";
 
+/** A config-folder scan missing at least this many files it saw before is checked again… */
+const RECHECK_MISSING = 2;
+/** …after this long: only files missing from both listings count as deleted. */
+const RECHECK_MS = 1500;
+
 export class ObsidianVault implements VaultAdapter {
 	/** Seen state of config-folder files, for turning raw events and scans into create/modify/delete. */
 	private configSeen = new Map<string, number>(); // path → mtime
@@ -232,22 +237,18 @@ export class ObsidianVault implements VaultAdapter {
 
 	/** Compare config files against what we've seen; emit create/modify/delete for the differences. */
 	private async scanConfig(quiet = false) {
-		const items = await this.listConfig();
-		// Try again next scan; reporting what couldn't be listed as deleted would delete it everywhere.
-		if (items.some((i) => i.unlisted)) return;
-		const now = new Map<string, number>();
-		for (const item of items) {
-			if (item.kind !== "file") continue;
-			let st: Stat | null;
-			try {
-				st = await this.adapter.stat(item.path);
-			} catch {
-				// Listed but unreadable right now: unchanged as far as we know.
-				const seen = this.configSeen.get(item.path);
-				if (seen !== undefined) now.set(item.path, seen);
-				continue;
-			}
-			if (st?.type === "file") now.set(item.path, st.mtime);
+		let now = await this.configFiles();
+		if (!now) return;
+		const missing = (m: Map<string, number>) => [...this.configSeen.keys()].filter((p) => !m.has(p));
+		if (!quiet && missing(now).length >= RECHECK_MISSING) {
+			// Several settings files gone at once is more often a listing that came back short (a
+			// phone's storage busy for a moment) than a change, and a delete reaches every device.
+			// Look again shortly: a file is only taken as deleted if both listings agree.
+			const first = now;
+			await new Promise((r) => setTimeout(r, RECHECK_MS));
+			now = await this.configFiles();
+			if (!now) return;
+			for (const p of missing(now)) if (first.has(p)) now.set(p, this.configSeen.get(p)!); // gone since: next scan says
 		}
 		const events: VaultEvent[] = [];
 		if (!quiet) {
@@ -262,6 +263,28 @@ export class ObsidianVault implements VaultAdapter {
 		// One scan for all subscribers (the engine and every mirror): `configSeen` is shared, so
 		// separate scans would each see only the changes the others hadn't consumed yet.
 		for (const e of events) for (const cb of this.configListeners) cb(e);
+	}
+
+	/** The config folder's files and their modification times, or null if part of it couldn't be listed. */
+	private async configFiles(): Promise<Map<string, number> | null> {
+		const items = await this.listConfig();
+		// Try again next scan; reporting what couldn't be listed as deleted would delete it everywhere.
+		if (items.some((i) => i.unlisted)) return null;
+		const now = new Map<string, number>();
+		for (const item of items) {
+			if (item.kind !== "file") continue;
+			let st: Stat | null;
+			try {
+				st = await this.adapter.stat(item.path);
+			} catch {
+				// Listed but unreadable right now: unchanged as far as we know.
+				const seen = this.configSeen.get(item.path);
+				if (seen !== undefined) now.set(item.path, seen);
+				continue;
+			}
+			if (st?.type === "file") now.set(item.path, st.mtime);
+		}
+		return now;
 	}
 
 	private configListeners = new Set<(e: VaultEvent) => void>();

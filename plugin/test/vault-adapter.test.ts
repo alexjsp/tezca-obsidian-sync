@@ -82,6 +82,36 @@ describe("config folder scan", () => {
 		expect(await scan(v)).toEqual([]);
 	});
 
+	it("several files missing from one listing are only deleted if a second listing agrees", async () => {
+		const fs = fakeApp();
+		const v = new ObsidianVault(fs.app, true);
+		await scan(v, true);
+		// A listing that comes back short for a moment: the files are there again when it looks again.
+		const gone = [".obsidian/plugins/p/data.json", ".obsidian/plugins/p/main.js"];
+		for (const p of gone) fs.files.delete(p);
+		const events = scan(v);
+		setTimeout(() => gone.forEach((p) => fs.files.set(p, 1)), 200);
+		expect(await events).toEqual([]);
+		// Really deleted: both listings agree.
+		for (const p of gone) fs.files.delete(p);
+		expect((await scan(v)).map((e) => `${e.type} ${e.path}`).sort()).toEqual(gone.map((p) => `delete ${p}`));
+	});
+
+	it("a file missing from the first listing but deleted for real by the second is reported by the next scan", async () => {
+		const fs = fakeApp();
+		const v = new ObsidianVault(fs.app, true);
+		await scan(v, true);
+		fs.files.delete(".obsidian/plugins/p/data.json");
+		fs.files.delete(".obsidian/plugins/p/main.js");
+		const events = scan(v);
+		setTimeout(() => {
+			fs.files.set(".obsidian/plugins/p/data.json", 1);
+			fs.files.delete(".obsidian/app.json"); // gone only by the second listing
+		}, 200);
+		expect((await events).map((e) => `${e.type} ${e.path}`)).toEqual(["delete .obsidian/plugins/p/main.js"]);
+		expect((await scan(v)).map((e) => `${e.type} ${e.path}`)).toEqual(["delete .obsidian/app.json"]);
+	});
+
 	it("a folder removed during the scan is gone, with its files", async () => {
 		const fs = fakeApp();
 		const v = new ObsidianVault(fs.app, true);

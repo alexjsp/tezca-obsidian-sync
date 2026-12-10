@@ -61,6 +61,9 @@ Agreed 2026-11-23. Background and prior art: [research.md](research.md).
 - A persisted **disk index** distinguishes "deleted while offline" from "never materialized" (fixes YAOS SYNC-01). The full three-way classifier always runs before editor-equality shortcuts (fixes SYNC-02).
 - A locally modified file beats a remote delete. Unknown baselines preserve without reviving.
 - Safety brake: block a reconcile pass that would overwrite >20 files and >25% of a space.
+- Delete guards (after a phone sent deletes for its whole settings folder during a live scan, 3 Dec 2026):
+  - A config-folder scan missing several files lists the folder again 1.5 s later; only files missing
+    both times are reported deleted.
 
 ### Server and ops
 | Decision | Choice |
