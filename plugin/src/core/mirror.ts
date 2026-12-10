@@ -166,6 +166,8 @@ export class DiskMirror {
 	private tooLarge = new Set<string>();
 	/** Entry id → hash of its local version being uploaded (not yet recorded in the index). */
 	private unsyncedBlob = new Map<string, string>();
+	/** Entry ids whose last verify failed with an error (already reported to the user). */
+	private failing = new Set<string>();
 
 	constructor(
 		readonly space: SpaceSync,
@@ -683,10 +685,19 @@ export class DiskMirror {
 					continue;
 				}
 			}
-			const decision = await this.peekFile(e, actual ?? vp, base, actual !== undefined);
+			// A file that can't be read now is left to its reconcile step (which logs and retries it).
+			const decision = await this.peekFile(e, actual ?? vp, base, actual !== undefined).catch((err) => {
+				log.warn(`could not read ${actual ?? vp}`, err);
+				return "none" as const;
+			});
 			if (decision === "overwrite") overwrites++;
 			if (decision === "delete") deletes++;
-			plan.push(() => this.reconcileEntry(e, actual ?? vp, base));
+			plan.push(() =>
+				this.reconcileEntry(e, actual ?? vp, base).catch((err) => {
+					if (err instanceof DiskChanged) throw err;
+					this.verifyFailed(e.id, err);
+				}),
+			);
 		}
 
 		// 3. tombstoned entries whose files are still on disk. A file sits where we last put it (its
@@ -705,7 +716,7 @@ export class DiskMirror {
 			const tomb = tombByPath.get(k);
 			if (tomb) {
 				const base = this.state.baselines[tomb.id];
-				if (base && (await this.diskHash(vp, tomb.kind)) === base.hash) deletes++;
+				if (base && (await this.diskHash(vp, tomb.kind).catch(() => null)) === base.hash) deletes++;
 				handled.add(tomb.id);
 				plan.push(() => this.handleRemoteDelete(tomb, vp));
 			} else plan.push(() => this.importNewFile(vp));
@@ -783,13 +794,17 @@ export class DiskMirror {
 			let match: Entry | undefined;
 			if (kind === "blob") {
 				// Attachments: exactly the last-synced bytes.
-				const h = await this.diskHash(vp, "blob");
+				const h = await this.diskHash(vp, "blob").catch(() => null);
+				if (h === null) continue;
 				const c = missing.filter((e) => e.kind === "blob" && this.state.baselines[e.id].hash === h);
 				if (c.length === 1) match = c[0];
 			} else {
 				// Notes/canvases may also have been edited while closed: the clearly most similar
 				// last-synced text, if similar enough.
-				const D = await this.readText(vp);
+				const D = await this.readText(vp).catch((err) => {
+					log.warn(`could not read ${vp}`, err);
+					return null;
+				});
 				if (D === null) continue;
 				const scored: [Entry, number][] = [];
 				for (const e of missing) {
@@ -1543,14 +1558,30 @@ export class DiskMirror {
 				for (const id of ids) {
 					try {
 						await this.verifyFile(id);
+						this.failing.delete(id);
 					} catch (e) {
 						if (e instanceof DiskChanged) this.touch(id);
-						else throw e;
+						else this.verifyFailed(id, e);
 					}
 				}
 				await this.removeVacatedFolders();
 			});
 		}, SWEEP_DEBOUNCE_MS);
+	}
+
+	/**
+	 * A file couldn't be verified (e.g. a name the OS refuses, a locked file, a full disk): retry it
+	 * later, and tell the user once (not on every retry) until it succeeds.
+	 */
+	private verifyFailed(id: string, e: unknown): void {
+		const entry = this.index.get(id);
+		const vp = entry ? this.toVault(entry.path) : id;
+		log.warn(`could not sync ${vp}`, e);
+		if (!this.failing.has(id)) {
+			this.failing.add(id);
+			this.notices.emit({ kind: "error", message: `Couldn't sync "${vp}" (${String(e)}). Tezca will keep retrying.`, paths: [vp] });
+		}
+		this.scheduleRetry(id);
 	}
 
 	/**
