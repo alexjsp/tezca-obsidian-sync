@@ -164,6 +164,9 @@ func TestUserBytesQuota(t *testing.T) {
 	if err := s.CreateSpace(ctx, sp, KindProfile, pk(1), []byte("w"), nil, 1); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.AddMember(ctx, sp, pk(2), SpaceEditor, []byte("w2")); err != nil {
+		t.Fatal(err)
+	}
 	const quota = 100
 	if _, err := s.AppendUpdate(ctx, sp, "d", Update{Author: pk(1), Payload: make([]byte, 60), Sig: []byte("s")}, quota); err != nil {
 		t.Fatal(err)
@@ -267,7 +270,7 @@ func TestSpacesAndDocs(t *testing.T) {
 			t.Fatalf("snapshot %d: %v", bad, err)
 		}
 	}
-	if _, err := s.PutSnapshot(ctx, sp, "other", Snapshot{BaseSeq: 1}, 1, 0); !errors.Is(err, ErrConflict) {
+	if _, err := s.PutSnapshot(ctx, sp, "other", Snapshot{BaseSeq: 1, Author: pk(1)}, 1, 0); !errors.Is(err, ErrConflict) {
 		t.Fatalf("snapshot of missing doc: %v", err)
 	}
 	if err := snap(4); err != nil {
@@ -335,6 +338,51 @@ func TestSpacesAndDocs(t *testing.T) {
 	}
 	if role, _, err := s.Membership(ctx, sp, pk(3)); err != nil || role != SpaceViewer {
 		t.Fatalf("viewer: %v %v", role, err)
+	}
+}
+
+// Updates and snapshots are stored only for an OWNER or EDITOR, checked as they're written.
+func TestWritesNeedWriteRole(t *testing.T) {
+	ctx := context.Background()
+	s := open(t)
+	if err := s.CreateSpace(ctx, sp, KindShare, pk(1), []byte("w"), nil, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, sp, pk(2), SpaceEditor, []byte("w2")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMember(ctx, sp, pk(3), SpaceViewer, []byte("w3")); err != nil {
+		t.Fatal(err)
+	}
+	update := func(author []byte) error {
+		_, err := s.AppendUpdate(ctx, sp, "d", Update{Author: author, Payload: []byte("u"), Sig: []byte("s")}, 0)
+		return err
+	}
+	snapshot := func(author []byte, base uint64) error {
+		_, err := s.PutSnapshot(ctx, sp, "d", Snapshot{BaseSeq: base, Author: author, Payload: []byte("snap"), Sig: []byte("s")}, 1, 0)
+		return err
+	}
+	for i, who := range [][]byte{pk(1), pk(2)} {
+		if err := update(who); err != nil {
+			t.Fatalf("update by writer %d: %v", i, err)
+		}
+		if err := snapshot(who, uint64(i+1)); err != nil {
+			t.Fatalf("snapshot by writer %d: %v", i, err)
+		}
+	}
+	if err := update(pk(1)); err != nil {
+		t.Fatal(err)
+	}
+	for _, who := range [][]byte{pk(3), pk(9)} { // a viewer, a non-member
+		if err := update(who); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("update by %x: %v", who[0], err)
+		}
+		if err := snapshot(who, 3); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("snapshot by %x: %v", who[0], err)
+		}
+	}
+	if d, _ := s.GetDoc(ctx, sp, "d"); d.LatestSeq != 3 || d.SnapshotSeq != 2 {
+		t.Fatalf("refused writes were stored: %+v", d)
 	}
 }
 

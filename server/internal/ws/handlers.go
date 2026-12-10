@@ -37,6 +37,8 @@ func (c *conn) fail(rid uint32, space, doc string, err error) {
 		c.send(errFrame(rid, pb.ErrorCode_ERROR_CODE_EPOCH_STALE, "epoch stale", space, doc))
 	case errors.Is(err, store.ErrConflict):
 		c.send(errFrame(rid, pb.ErrorCode_ERROR_CODE_CONFLICT, "conflict", space, doc))
+	case errors.Is(err, store.ErrForbidden):
+		c.send(errFrame(rid, pb.ErrorCode_ERROR_CODE_FORBIDDEN, "forbidden", space, doc))
 	case errors.Is(err, store.ErrNotFound):
 		c.send(errFrame(rid, pb.ErrorCode_ERROR_CODE_NOT_FOUND, "not found", space, doc))
 	case errors.Is(err, store.ErrQuota):
@@ -286,7 +288,8 @@ func (c *conn) quota() int64 {
 	return 0
 }
 
-// checkWrite applies the role and epoch checks shared by PushUpdate and PutSnapshot.
+// checkWrite applies the role and epoch checks shared by PushUpdate and PutSnapshot. It's the
+// fast path: the store re-checks both inside the write's transaction.
 func (c *conn) checkWrite(ctx context.Context, space, doc string, epoch uint32) error {
 	if !store.ValidID(space) || !store.ValidID(doc) {
 		return errBadID

@@ -217,6 +217,20 @@ func (s *Store) DocHeads(ctx context.Context, spaceID string) ([]Doc, error) {
 	return out, rows.Err()
 }
 
+// checkWrite re-checks, inside a write's transaction, that author may write to the space (an
+// OWNER or EDITOR, ErrForbidden otherwise) and that epoch is the space's current one
+// (ErrEpochStale otherwise), so a role change or rotation can't slip in after the caller's check.
+func checkWrite(tx *sql.Tx, spaceID string, author []byte, epoch uint32) error {
+	role, ok, err := memberRole(tx, spaceID, author)
+	if err != nil {
+		return err
+	}
+	if !ok || (role != SpaceOwner && role != SpaceEditor) {
+		return ErrForbidden
+	}
+	return checkEpoch(tx, spaceID, epoch)
+}
+
 func checkEpoch(tx *sql.Tx, spaceID string, epoch uint32) error {
 	var cur uint32
 	err := tx.QueryRow(`SELECT epoch FROM spaces WHERE space_id = ?`, spaceID).Scan(&cur)
@@ -233,13 +247,14 @@ func checkEpoch(tx *sql.Tx, spaceID string, epoch uint32) error {
 }
 
 // AppendUpdate assigns seq = latest_seq+1, stores the update durably and returns the new doc row.
-// The caller must hold the doc's lock so the returned seq order matches broadcast order. With
+// u.Author must be an OWNER or EDITOR of the space (ErrForbidden) and u.Epoch its current epoch
+// (ErrEpochStale). The caller must hold the doc's lock so the returned seq order matches broadcast order. With
 // quota > 0, an update that would take the author's storage (UserBytes) over quota is not stored
 // and ErrQuota is returned.
 func (s *Store) AppendUpdate(ctx context.Context, spaceID, docID string, u Update, quota int64) (Doc, error) {
 	var d Doc
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		if err := checkEpoch(tx, spaceID, u.Epoch); err != nil {
+		if err := checkWrite(tx, spaceID, u.Author, u.Epoch); err != nil {
 			return err
 		}
 		d = Doc{SpaceID: spaceID, DocID: docID}
@@ -278,13 +293,14 @@ func (s *Store) AppendUpdate(ctx context.Context, spaceID, docID string, u Updat
 // PutSnapshot stores a snapshot with created_at = now (unix ms), applies the History retention
 // policy as of now (snapshots and the update log), and recomputes the since-snapshot counters.
 // Updates covered by the snapshot are kept for the history window (point-in-time restore); only
-// the ones older than that are dropped. Invalid base_seq → ErrConflict. With quota > 0, a
+// the ones older than that are dropped. sn.Author must be an OWNER or EDITOR (ErrForbidden) and
+// sn.Epoch the current epoch (ErrEpochStale). Invalid base_seq → ErrConflict. With quota > 0, a
 // snapshot that leaves the author's storage (UserBytes, after pruning) over quota is not stored
 // and ErrQuota is returned. The caller must hold the doc's lock.
 func (s *Store) PutSnapshot(ctx context.Context, spaceID, docID string, sn Snapshot, now, quota int64) (Doc, error) {
 	var d Doc
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		if err := checkEpoch(tx, spaceID, sn.Epoch); err != nil {
+		if err := checkWrite(tx, spaceID, sn.Author, sn.Epoch); err != nil {
 			return err
 		}
 		d = Doc{SpaceID: spaceID, DocID: docID}
