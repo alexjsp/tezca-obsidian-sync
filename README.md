@@ -24,6 +24,7 @@ Tezca is for people who want live, shared editing in Obsidian without anyone els
 | Sharing with other people | Folders, as owner, editor or viewer, even across servers | Whole vaults, up to 20 people, each with a subscription | No | Folders, with roles | Folders, device to device |
 | Two edits to one note at once | Merged | Merged | Simple ones merged | Merged | A conflict copy |
 | Cost | Free, on your own hardware | $4–10 a month per person | Free, plus your storage | Free for small groups, then paid plans | Free |
+| Supports the development of Obsidian | No | Yes | No | No | No |
 
 All of them work on iPhone, iPad and Android, though Syncthing has no official iOS app and relies on third-party ones there. Pick **Obsidian Sync** if you'd rather not run a server and don't need to see each other type. Pick **Relay** if live collaboration matters most and end-to-end encryption doesn't. Pick **LiveSync** if you'd like a choice of backends, peer to peer included. Pick **Syncthing** if you only sync your own devices and want no server at all.
 
