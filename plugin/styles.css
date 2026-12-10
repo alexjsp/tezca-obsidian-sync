@@ -6,6 +6,11 @@
 .tezca-copy-phrase { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 10px 16px; height: auto; margin: 0 0 1em; font-weight: var(--font-semibold); }
 .tezca-copy-phrase.is-copied { color: var(--color-green); }
 .tezca-copy-icon { display: inline-flex; }
+.tezca-notice { cursor: pointer; }
+.tezca-notice-list { margin: 4px 0 0; padding-left: 1.2em; }
+.tezca-notice-hint { margin-top: 4px; opacity: 0.75; font-size: var(--font-ui-smaller); }
+.tezca-notice-modal-list { padding-left: 1.2em; max-height: 50vh; overflow-y: auto; user-select: text; }
+.tezca-notice-modal-list li { margin: 4px 0; overflow-wrap: anywhere; }
 .tezca-qr { display: flex; justify-content: center; margin: 1em 0; }
 .tezca-qr svg { width: 240px; height: 240px; background: white; border-radius: 8px; }
 .tezca-link { width: 100%; font-family: var(--font-monospace); font-size: var(--font-ui-smaller); }

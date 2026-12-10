@@ -1,0 +1,76 @@
+// Sync notices that arrive in a burst (a first sync, a reconnect) are shown as one summary per
+// kind instead of a stack of them. Nothing is dropped: every notice is in its summary.
+import type { MirrorNotice } from "../core/mirror";
+
+/** Notices of one kind this close together share a summary. */
+export const BATCH_WINDOW_MS = 2000;
+/** How many messages a summary lists before "and N more". */
+export const SUMMARY_LINES = 3;
+
+/** A summary on screen. `update` shows the batch as it now is; false if it's gone (expired or dismissed). */
+export interface NoticeView {
+	update(items: readonly MirrorNotice[]): boolean;
+}
+
+export class NoticeBatcher {
+	private readonly open = new Map<string, { items: MirrorNotice[]; last: number; view: NoticeView }>();
+
+	constructor(
+		private readonly show: (items: readonly MirrorNotice[]) => NoticeView,
+		private readonly windowMs = BATCH_WINDOW_MS,
+		private readonly now: () => number = Date.now,
+	) {}
+
+	add(n: MirrorNotice): void {
+		const t = this.now();
+		const b = this.open.get(n.kind);
+		if (b && t - b.last <= this.windowMs) {
+			b.items.push(n);
+			b.last = t;
+			// Its notice was closed meanwhile: show the whole batch again rather than lose the new one.
+			if (!b.view.update(b.items)) b.view = this.show(b.items);
+			return;
+		}
+		const items = [n];
+		this.open.set(n.kind, { items, last: t, view: this.show(items) });
+	}
+}
+
+export interface NoticeSummary {
+	/** The notice's text, starting "Tezca: ". */
+	text: string;
+	/** Messages listed under the text (the first few). */
+	lines: string[];
+	/** Messages not listed. */
+	more: number;
+	/** What clicking the notice does: open a conflict copy, list the whole batch, or nothing. */
+	action: { file: string } | "list" | null;
+}
+
+/** The conflict copy a conflict notice is about (its last path). */
+export function conflictCopy(n: MirrorNotice): string | null {
+	return n.kind === "conflict" && n.paths && n.paths.length > 1 ? n.paths[n.paths.length - 1] : null;
+}
+
+/** Each distinct message of a batch, in order. */
+export function distinctMessages(items: readonly MirrorNotice[]): string[] {
+	return [...new Set(items.map((n) => n.message))];
+}
+
+export function summarize(items: readonly MirrorNotice[]): NoticeSummary {
+	const messages = distinctMessages(items);
+	if (messages.length === 1) {
+		const copy = items.length === 1 ? conflictCopy(items[0]) : null;
+		return { text: `Tezca: ${messages[0]}`, lines: [], more: 0, action: copy ? { file: copy } : null };
+	}
+	const kind = items[0].kind;
+	if (kind === "conflict")
+		return { text: `Tezca: ${items.length} conflicts. Kept your versions as conflict copies.`, lines: [], more: 0, action: "list" };
+	let text: string;
+	if (kind === "error") {
+		// The same file can fail more than once (each retry): count files, not notices.
+		const files = items.every((n) => n.paths?.length) ? new Set(items.map((n) => n.paths![0])).size : 0;
+		text = files ? `Tezca: couldn't sync ${files} ${files === 1 ? "file" : "files"}:` : `Tezca: ${messages.length} sync errors:`;
+	} else text = `Tezca: ${messages.length} updates about your files:`;
+	return { text, lines: messages.slice(0, SUMMARY_LINES), more: Math.max(0, messages.length - SUMMARY_LINES), action: "list" };
+}

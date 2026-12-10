@@ -43,6 +43,8 @@ import { PluginInstaller } from "./obsidian/plugin-installer";
 import { InstallRecommendedModal } from "./obsidian/recommended-plugins";
 import { LinkModal, RecoveryKeyModal, choose, confirm, form } from "./obsidian/modals";
 import { TezcaSettingTab } from "./obsidian/settings";
+import { NoticeBatcher } from "./obsidian/notice-batch";
+import { showBatch } from "./obsidian/notices";
 import { ObsidianVault } from "./obsidian/vault-adapter";
 
 export interface TezcaSettings {
@@ -453,6 +455,7 @@ export default class TezcaPlugin extends Plugin {
 			this.renderStatus();
 		});
 		let lastConfigNotice = 0;
+		const batcher = new NoticeBatcher((items) => showBatch(this.app, items));
 		engine.sharesChanged.on(() => this.editors.refreshAccess());
 		engine.docReplaced.on((doc) => this.editors.rebindDoc(doc));
 		engine.profileChanged.on(() => this.adoptProfile());
@@ -474,7 +477,8 @@ export default class TezcaPlugin extends Plugin {
 				this.reloadNotice();
 				return;
 			}
-			new Notice(`Tezca: ${n.message}`, n.kind === "brake" ? 0 : 8000);
+			if (n.kind === "brake") new Notice(`Tezca: ${n.message}`, 0);
+			else batcher.add(n);
 		});
 		engine.conn.statusChanged.on((s) => {
 			if (s === "unauthorized")

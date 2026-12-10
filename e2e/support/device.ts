@@ -90,11 +90,17 @@ export class Device {
 				};
 			}
 			// Notices (what the user would see) go in the log too.
+			// A notice summarising a burst is updated in place as more arrive: log it again when it changes.
 			new MutationObserver((muts) => {
-				for (const m of muts)
-					for (const n of m.addedNodes)
-						if (n instanceof HTMLElement && n.classList.contains("notice")) buf.push(`${new Date().toISOString()} NOTICE ${n.textContent}`);
-			}).observe(document.body, { childList: true, subtree: true });
+				const seen = new Set<HTMLElement>();
+				for (const m of muts) {
+					for (const n of m.addedNodes) if (n instanceof HTMLElement && n.classList.contains("notice")) seen.add(n);
+					const t = m.target instanceof HTMLElement ? m.target : m.target.parentElement;
+					const inside = t?.closest(".notice");
+					if (inside instanceof HTMLElement) seen.add(inside);
+				}
+				for (const n of seen) buf.push(`${new Date().toISOString()} NOTICE ${n.textContent}`);
+			}).observe(document.body, { childList: true, subtree: true, characterData: true });
 			window.addEventListener("error", (e) => buf.push(`uncaught ${e.message}`));
 			window.addEventListener("unhandledrejection", (e) => buf.push(`unhandledrejection ${String(e.reason?.stack ?? e.reason)}`));
 		});
