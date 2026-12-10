@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
@@ -289,6 +290,18 @@ func TestWSErrors(t *testing.T) {
 	a.expectError(17, pb.ErrorCode_ERROR_CODE_TOO_LARGE)
 	a.send(&pb.ClientFrame{Msg: &pb.ClientFrame_Awareness{Awareness: &pb.AwarenessIn{SpaceId: space, DocId: "index", Payload: make([]byte, ws.MaxAwareness+1)}}})
 	a.expectError(0, pb.ErrorCode_ERROR_CODE_TOO_LARGE)
+
+	// BAD_REQUEST: seqs past the signed 64-bit range.
+	const tooBig = uint64(math.MaxInt64) + 1
+	a.subscribe(space, "index", tooBig)
+	a.expectError(0, pb.ErrorCode_ERROR_CODE_BAD_REQUEST)
+	for i, g := range []*pb.GetUpdates{{FromSeq: tooBig}, {ToSeq: tooBig}} {
+		g.Rid, g.SpaceId, g.DocId = uint32(18+i), space, "index"
+		a.send(&pb.ClientFrame{Msg: &pb.ClientFrame_GetUpdates{GetUpdates: g}})
+		a.expectError(g.Rid, pb.ErrorCode_ERROR_CODE_BAD_REQUEST)
+	}
+	a.send(&pb.ClientFrame{Msg: &pb.ClientFrame_GetVersion{GetVersion: &pb.GetVersion{Rid: 20, SpaceId: space, DocId: "index", BaseSeq: tooBig}}})
+	a.expectError(20, pb.ErrorCode_ERROR_CODE_BAD_REQUEST)
 
 	// FORBIDDEN: a member who isn't in the space.
 	member := e.join(admin, "member")

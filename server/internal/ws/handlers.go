@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"math"
 
 	"google.golang.org/protobuf/proto"
 
@@ -25,7 +26,18 @@ var (
 	errForbidden = rerr(pb.ErrorCode_ERROR_CODE_FORBIDDEN, "forbidden")
 	errNotMember = rerr(pb.ErrorCode_ERROR_CODE_FORBIDDEN, "not a member of this space")
 	errBadID     = rerr(pb.ErrorCode_ERROR_CODE_BAD_REQUEST, "invalid space_id or doc_id")
+	errBadSeq    = rerr(pb.ErrorCode_ERROR_CODE_BAD_REQUEST, "seq out of range")
 )
+
+// validSeqs reports whether every seq fits the store's signed 64-bit integers.
+func validSeqs(seqs ...uint64) bool {
+	for _, s := range seqs {
+		if s > math.MaxInt64 {
+			return false
+		}
+	}
+	return true
+}
 
 // fail converts err to an Error frame.
 func (c *conn) fail(rid uint32, space, doc string, err error) {
@@ -207,6 +219,9 @@ func (c *conn) subscribeSpace(ctx context.Context, space string) error {
 func (c *conn) subscribe(ctx context.Context, m *pb.Subscribe) error {
 	if !store.ValidID(m.SpaceId) || !store.ValidID(m.DocId) {
 		return errBadID
+	}
+	if !validSeqs(m.SinceSeq) {
+		return errBadSeq
 	}
 	var opErr error
 	c.h.withDoc(m.SpaceId, m.DocId, func(ds *docState) {
@@ -399,6 +414,9 @@ func (c *conn) getVersion(ctx context.Context, m *pb.GetVersion) error {
 	if err := c.checkRead(ctx, m.SpaceId, m.DocId); err != nil {
 		return err
 	}
+	if !validSeqs(m.BaseSeq) {
+		return errBadSeq
+	}
 	sn, err := c.h.cfg.Store.GetVersion(ctx, m.SpaceId, m.DocId, m.BaseSeq)
 	if err != nil {
 		return err // ErrNotFound → NOT_FOUND
@@ -420,9 +438,12 @@ func (c *conn) getUpdates(ctx context.Context, m *pb.GetUpdates) error {
 	if err := c.checkRead(ctx, m.SpaceId, m.DocId); err != nil {
 		return err
 	}
+	if !validSeqs(m.FromSeq, m.ToSeq) {
+		return errBadSeq
+	}
 	to := m.ToSeq
 	if to == 0 {
-		to = ^uint64(0) >> 1
+		to = math.MaxInt64
 	}
 	out := &pb.UpdateRange{Rid: m.Rid, SpaceId: m.SpaceId, DocId: m.DocId, Done: true}
 	errFull := errors.New("full")
