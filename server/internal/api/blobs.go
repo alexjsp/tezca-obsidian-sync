@@ -254,6 +254,16 @@ func (a *API) getBlob(w http.ResponseWriter, r *http.Request) {
 		h.Set("Content-Type", "application/octet-stream")
 		h.Set("Cache-Control", "no-store")
 		if r.Method == http.MethodHead {
+			// Answer 404 when the bytes are gone, so a client that checks before uploading
+			// sends them again (putBlob restores them).
+			ok, err := a.cfg.Blobs.Exists(ctx, space, id)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				a.log.Warn("blob recorded but missing from the blob store", "space", space, "blob", id)
+				return herr(http.StatusNotFound, "blob not found")
+			}
 			h.Set("Content-Length", strconv.FormatInt(row.Size, 10))
 			w.WriteHeader(http.StatusOK)
 			return nil

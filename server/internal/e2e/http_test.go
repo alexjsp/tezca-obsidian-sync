@@ -399,11 +399,17 @@ func TestBlobs(t *testing.T) {
 	if code, _, _ := e.rawCall("GET", path, nil, admin, nil, false); code != 404 {
 		t.Fatalf("get missing bytes: %d", code)
 	}
+	if code, _, _ := e.rawCall("HEAD", path, nil, admin, nil, false); code != 404 {
+		t.Fatalf("head missing bytes: %d", code)
+	}
 	if code, out := put(admin, path, ct); code != 200 {
 		t.Fatalf("restore: %d %v", code, out)
 	}
 	if code, _, data := e.rawCall("GET", path, nil, admin, nil, false); code != 200 || !bytes.Equal(data, ct) {
 		t.Fatalf("get restored: %d", code)
+	}
+	if code, _, _ := e.rawCall("HEAD", path, nil, admin, nil, false); code != 200 {
+		t.Fatalf("head restored: %d", code)
 	}
 
 	// JSON endpoints keep their small body limit.
