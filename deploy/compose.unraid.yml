@@ -8,6 +8,8 @@ services:
     build:
       context: ../server
       dockerfile: ../deploy/Dockerfile
+      args:
+        VERSION: ${TEZCA_VERSION:-dev}
     image: tezca-server:local
     restart: unless-stopped
     ports:

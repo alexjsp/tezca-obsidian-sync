@@ -16,6 +16,8 @@ TEZCA_PUBLIC_URL="${TEZCA_PUBLIC_URL:?set TEZCA_PUBLIC_URL in .env (see .env.exa
 COMPOSE_FILE="deploy/compose.unraid.yml"
 PROJECT="tezca"
 RSYNC_RSH="${RSYNC_RSH:-ssh}"
+# The version the server reports: the release tag, plus commits since it and -dirty for local changes.
+TEZCA_VERSION="$(git -C "${ROOT_DIR}" describe --tags --dirty 2>/dev/null || echo dev)"
 
 SYNC_PATHS=(
   "./${COMPOSE_FILE}"
@@ -27,7 +29,7 @@ SYNC_PATHS=(
   "./server/internal/"
 )
 
-echo "Deploying Tezca to ${DEPLOY_HOST}:${DEPLOY_PATH} (data ${TEZCA_DATA}, port ${TEZCA_PORT}, ${TEZCA_PUBLIC_URL})"
+echo "Deploying Tezca ${TEZCA_VERSION} to ${DEPLOY_HOST}:${DEPLOY_PATH} (data ${TEZCA_DATA}, port ${TEZCA_PORT}, ${TEZCA_PUBLIC_URL})"
 
 # The container runs as distroless nonroot (65532), so the bind-mounted data dir must be writable by it.
 ssh "${DEPLOY_HOST}" "mkdir -p '${DEPLOY_PATH}' '${TEZCA_DATA}' && chown 65532:65532 '${TEZCA_DATA}'"
@@ -39,7 +41,7 @@ ssh "${DEPLOY_HOST}" "mkdir -p '${DEPLOY_PATH}' '${TEZCA_DATA}' && chown 65532:6
 
 ssh "${DEPLOY_HOST}" "set -euo pipefail
 cd '${DEPLOY_PATH}'
-export TEZCA_DATA='${TEZCA_DATA}' TEZCA_PORT='${TEZCA_PORT}' TEZCA_PUBLIC_URL='${TEZCA_PUBLIC_URL}'
+export TEZCA_DATA='${TEZCA_DATA}' TEZCA_PORT='${TEZCA_PORT}' TEZCA_PUBLIC_URL='${TEZCA_PUBLIC_URL}' TEZCA_VERSION='${TEZCA_VERSION}'
 docker compose -p '${PROJECT}' -f '${COMPOSE_FILE}' build
 docker compose -p '${PROJECT}' -f '${COMPOSE_FILE}' up -d
 sleep 2
