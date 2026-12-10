@@ -283,7 +283,10 @@ export class DocSync {
 		this.pending = this.pending.filter((p) => p.ref !== a.ref);
 		if (a.seq === this.lastSeq + 1n) this.setSeq(a.seq);
 		if (!this.pending.length) {
-			void this.save().then(() => this.ctx.notePending(this.docId, false));
+			// (Unless something was typed while saving: that edit is still unsent.)
+			void this.save().then(() => {
+				if (!this.pending.length) this.ctx.notePending(this.docId, false);
+			});
 		}
 		else if (a.seq > this.lastSeq + 1n) this.resync(`ack gap: have ${this.lastSeq}, ack ${a.seq}`);
 		this.sinceSnapshot.count++;

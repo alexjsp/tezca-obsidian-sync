@@ -2,7 +2,7 @@
 // updates and snapshots it can't (or mustn't) integrate.
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import type { Snapshot, SyncDone, Updates } from "../src/proto/tezca/v1/sync_pb";
+import type { Ack, Snapshot, SyncDone, Updates } from "../src/proto/tezca/v1/sync_pb";
 import { ad, bytesEqual, identityFromSeed, newSpaceKey, randomBytes, seal, sigMsg, sign, type Identity } from "../src/core/crypto";
 import { DocSync } from "../src/core/doc-sync";
 import type { SpaceContext } from "../src/core/space";
@@ -185,6 +185,31 @@ describe("DocSync and older keys", () => {
 		doc.handleUpdates(updates(update(me, k0, 0, 1, "a")));
 		doc.handleSyncDone(syncDone(1));
 		expect(text(doc)).toBe("a");
+		await doc.close();
+	});
+});
+
+describe("DocSync unsent edits", () => {
+	it("still has its unsent edit recorded when it was typed while the previous ack was being saved", async () => {
+		const me = identityFromSeed(randomBytes(32));
+		const f = fakeSpace(me);
+		f.keys.set(0, newSpaceKey());
+		f.trusted.add(0);
+		// What the space keeps (as SpaceSync.notePending does): docs to reopen after a restart.
+		let recorded = false;
+		Object.assign(f.ctx, { notePending: (_d: string, p: boolean) => void (recorded = p) });
+		const doc = new DocSync(f.ctx, DOC);
+		doc.connect();
+		doc.handleSyncDone(syncDone(0));
+
+		doc.ydoc.getMap("m").set("a", 1);
+		await Promise.resolve();
+		const push = f.sent.find((m) => m.case === "pushUpdate")!.value as { ref: number };
+		doc.handleAck({ spaceId: SPACE, docId: DOC, ref: push.ref, seq: 1n } as unknown as Ack);
+		doc.ydoc.getMap("m").set("b", 1); // typed while the ack's save is in flight
+		await new Promise((r) => setTimeout(r, 0));
+		expect(doc.hasPending).toBe(true);
+		expect(recorded).toBe(true);
 		await doc.close();
 	});
 });
