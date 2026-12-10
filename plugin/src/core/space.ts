@@ -82,6 +82,8 @@ export class SpaceSync implements SpaceContext {
 	readonly headsLoaded = new Emitter<void>();
 	/** More of the space's keys became trusted on this device. */
 	readonly trustGrew = new Emitter<void>();
+	/** Every local update of a loaded doc has been acknowledged by the server (and saved). */
+	readonly pushesAcked = new Emitter<DocSync>();
 	private headsReady = false;
 	private offs: (() => void)[] = [];
 	private seqsDirty = false;
@@ -579,6 +581,8 @@ export class SpaceSync implements SpaceContext {
 		if (pending) this.pendingDocs.add(docId);
 		else {
 			this.pendingDocs.delete(docId);
+			const slot = this.slots.get(docId);
+			if (slot) this.pushesAcked.emit(slot.doc);
 			if (this.flushHolds.delete(docId)) this.release(docId);
 		}
 		this.seqsDirty = true;

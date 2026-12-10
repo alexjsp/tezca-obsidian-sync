@@ -468,7 +468,7 @@ describe("local safety copies", () => {
 });
 
 describe("startup cost", () => {
-	/** Counts reads per path. */
+	/** Counts reads per vault path and doc loads per store key. */
 	class CountingVault extends MemoryVault {
 		reads = new Map<string, number>();
 		private count(p: string) {
@@ -483,23 +483,57 @@ describe("startup cost", () => {
 			return super.readBinary(p);
 		}
 	}
+	class CountingStore extends MemoryStore {
+		loaded: string[] = [];
+		async getDoc(key: string) {
+			this.loaded.push(key);
+			return super.getDoc(key);
+		}
+	}
+
+	/** Upload a vault from a first device, wait until the host has acknowledged every note, stop. */
+	async function uploaded(files: Record<string, string | Uint8Array>) {
+		const { host, id, spaceId } = await setupHost();
+		const vault = new CountingVault();
+		for (const [p, c] of Object.entries(files)) {
+			vault.files.set(p, c);
+			const dir = p.split("/").slice(0, -1).join("/");
+			if (dir) vault.folders.add(dir);
+		}
+		const store = new CountingStore();
+		const first = await startClient(host, id, spaceId, "A", vault, store);
+		await first.engine.idle();
+		const notes = first.engine.mirror!.index.live().filter((e) => e.kind === "md");
+		await eventually(async () => {
+			for (const e of notes) if ((await store.getDoc(`${spaceId}/${e.id}`))?.pending.length !== 0) return false;
+			return true;
+		}, 5000, "uploads acknowledged");
+		await first.engine.stop();
+		vault.reads.clear();
+		store.loaded = [];
+		return { host, id, spaceId, vault, store };
+	}
 
 	it("a restart reads each unchanged file once", async () => {
-		const { host, id, spaceId } = await setupHost();
-		const v = new CountingVault();
-		v.files.set("a.md", "one");
-		v.files.set("b.md", "two");
-		v.files.set("img.png", new Uint8Array([1, 2, 3]));
-		const store = new MemoryStore();
-		for (let i = 0; i < 2; i++) {
-			const c = await startClient(host, id, spaceId, "A", v, store);
-			await c.engine.idle();
-			await c.engine.stop();
-		}
-		v.reads.clear();
-		const c = await startClient(host, id, spaceId, "A", v, store);
+		const { host, id, spaceId, vault, store } = await uploaded({ "a.md": "one", "b.md": "two", "img.png": new Uint8Array([1, 2, 3]) });
+		const c = await startClient(host, id, spaceId, "A", vault, store);
 		clients.push(c);
 		await c.engine.idle();
-		expect(Object.fromEntries([...v.reads].filter(([p]) => !p.startsWith(".")))).toEqual({ "a.md": 1, "b.md": 1, "img.png": 1 });
+		expect(Object.fromEntries([...vault.reads].filter(([p]) => !p.startsWith(".")))).toEqual({ "a.md": 1, "b.md": 1, "img.png": 1 });
+	});
+
+	it("the first start after a vault is uploaded loads none of its notes", async () => {
+		const { host, id, spaceId, vault, store } = await uploaded({ "a.md": "one", "dir/b.md": "two" });
+		const c = await startClient(host, id, spaceId, "A", vault, store);
+		await c.engine.idle();
+		expect(store.loaded).toEqual([`${spaceId}/index`]);
+		await c.engine.stop();
+		// An edit made while closed is still picked up.
+		vault.files.set("a.md", "one, edited");
+		const d = await startClient(host, id, spaceId, "A", vault, store);
+		clients.push(d);
+		const other = await startClient(host, id, spaceId, "B");
+		clients.push(other);
+		await eventually(() => other.vault.files.get("a.md") === "one, edited", 8000, "edit reaches B");
 	});
 });

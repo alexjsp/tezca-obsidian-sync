@@ -243,6 +243,7 @@ export class DiskMirror {
 			this.space.remoteChanged.on((docId) => {
 				if (this.ready && docId !== INDEX_DOC) this.fetchRemote(docId);
 			}),
+			this.space.pushesAcked.on((doc) => this.advanceBaseline(doc)),
 		);
 	}
 
@@ -334,6 +335,21 @@ export class DiskMirror {
 		this.putBaseline(id, { path: rel, hash, seq: this.space.localSeq(id).toString() });
 		this.scheduleStateSave();
 		if (prev?.hash !== hash) await this.space.store.put(`basetext/${this.space.spaceId}/${id}`, text);
+	}
+
+	/**
+	 * Our edits to a doc were acknowledged, which moves its seq past the one its baseline recorded.
+	 * If the doc still holds the baseline's text, disk and CRDT agree at the new seq too: record it,
+	 * so the next startup can skip this file (its fast path needs the seqs to match).
+	 */
+	private advanceBaseline(doc: DocSync) {
+		const base = this.state.baselines[doc.docId];
+		const e = this.index?.get(doc.docId);
+		if (this.stopped || !base || !e || !isDocKind(e.kind) || doc.hasPending) return;
+		const seq = doc.lastSeq.toString();
+		if (base.seq === seq || fingerprint(contentModel(e.kind).read(doc)) !== base.hash) return;
+		this.putBaseline(doc.docId, { ...base, seq });
+		this.scheduleStateSave();
 	}
 
 	private setBlobBaseline(id: string, rel: string, hash: string) {
