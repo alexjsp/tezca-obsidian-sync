@@ -162,6 +162,23 @@ describe("editor bindings", () => {
 		expect([...vb.files.values()]).toContain("local text");
 	});
 
+	it("a bind that fails lets go of the note", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const vault = new MemoryVault();
+		vault.files.set("a.md", "hello");
+		const a = await startClient(host, id, spaceId, "A", vault);
+		clients.push(a);
+		const docId = a.engine.mirror!.docIdFor("a.md")!;
+		const prepare = vi.spyOn(a.engine.mirror!, "prepareEditor").mockRejectedValueOnce(new Error("disk full"));
+		const { mgr } = boundedBindings(a.engine);
+		openView(mgr, "a.md", "hello");
+		await eventually(() => prepare.mock.calls.length > 0, 5000, "bind attempted");
+		await new Promise((r) => setTimeout(r, 50));
+		expect(mgr.isBound("a.md")).toBe(false);
+		const slots = (a.engine.space as unknown as { slots: Map<string, { refs: number }> }).slots;
+		expect(slots.get(docId)?.refs ?? 0).toBe(0);
+	});
+
 	it("binds after the editor catches up with text typed before the bind", async () => {
 		const { host, id, spaceId } = await setupHost();
 		const vault = new MemoryVault();

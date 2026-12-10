@@ -127,14 +127,14 @@ export class EditorBindings {
 		const gen = ++this.generation;
 		const placeholder: Binding = { view, path, docId: "", doc: null, space: null, generation: gen };
 		this.bindings.set(view, placeholder);
+		/** The doc acquired for this bind; released unless the bind succeeds (the binding keeps it). */
+		let held: string | null = null;
 		try {
 			const docId = await mirror.ensureEntry(path);
 			if (!docId || this.bindings.get(view) !== placeholder) return this.dropPlaceholder(view, placeholder);
 			const doc = await space.acquireSynced(docId, 3000);
-			if (this.bindings.get(view) !== placeholder || this.pathOf(view) !== path) {
-				space.release(docId);
-				return this.dropPlaceholder(view, placeholder);
-			}
+			held = docId;
+			if (this.bindings.get(view) !== placeholder || this.pathOf(view) !== path) return this.dropPlaceholder(view, placeholder);
 			const ytext = textOf(doc);
 			// Wait until the editor shows this file (its disk or synced text). Until Obsidian has loaded
 			// the file, the view can still hold the previous note's text under the new path; that text
@@ -143,10 +143,7 @@ export class EditorBindings {
 			let shown = false;
 			for (;;) {
 				const { crdt, disk, unresolved } = await mirror.prepareEditor(docId, path);
-				if (this.bindings.get(view) !== placeholder || this.pathOf(view) !== path) {
-					space.release(docId);
-					return this.dropPlaceholder(view, placeholder);
-				}
+				if (this.bindings.get(view) !== placeholder || this.pathOf(view) !== path) return this.dropPlaceholder(view, placeholder);
 				const ed = view.state.doc.toString();
 				// Unresolved: the local file and the note's (not yet synced) text differ; wait for the sync.
 				if (!unresolved && (ed === normalizeEol(crdt) || (disk !== null && ed === normalizeEol(disk)))) {
@@ -159,7 +156,6 @@ export class EditorBindings {
 			if (!shown) {
 				// Retried on the next edit in this view (see the ViewPlugin) or the next file-open.
 				log.debug(`editor for ${path} does not show its file yet, or its file isn't settled; not binding`);
-				space.release(docId);
 				return this.dropPlaceholder(view, placeholder);
 			}
 			// No awaits from here on: bind against exactly the text just checked.
@@ -186,10 +182,13 @@ export class EditorBindings {
 			placeholder.doc = doc;
 			placeholder.space = space;
 			placeholder.readOnly = !space.canWrite();
+			held = null;
 			log.debug(`bound editor to ${path}`);
 		} catch (e) {
 			log.warn(`could not bind editor for ${path}`, e);
 			this.dropPlaceholder(view, placeholder);
+		} finally {
+			if (held) space.release(held);
 		}
 	}
 

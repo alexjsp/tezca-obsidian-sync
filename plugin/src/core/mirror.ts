@@ -1540,8 +1540,11 @@ export class DiskMirror {
 		if (this.stopped) return;
 		void (async () => {
 			await this.space.acquireSynced(docId);
-			this.scheduleWrite(docId);
-			this.space.release(docId);
+			try {
+				this.scheduleWrite(docId);
+			} finally {
+				this.space.release(docId);
+			}
 		})().catch((e) => log.warn("fetchRemote failed", e));
 	}
 
