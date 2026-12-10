@@ -586,13 +586,25 @@ export class SyncEngine {
 			const following = e.kind === "folder" && !from && to?.path === e.path;
 			if (from?.spaceId !== to?.spaceId && !following) {
 				const what = e.kind === "folder" ? "folder" : "file";
-				this.notices.emit({
-					kind: "preserved",
-					message: from
-						? `Moved "${e.path}" out of the shared folder "${from.path}": it's now ${to ? `in "${to.path}"` : this.isProfile ? "only on this device" : "private"}, and the other members no longer have this ${what}.`
-						: `Moved "${e.path}" into the shared folder "${to!.path}": its members can see this ${what} now.`,
-					paths: [e.path],
-				});
+				const where = to ? `in "${to.path}"` : this.isProfile ? "only on this device" : "private";
+				this.notices.emit(
+					from
+						? {
+								kind: "preserved",
+								message: `Moved "${e.path}" out of the shared folder "${from.path}": it's now ${where}, and the other members no longer have this ${what}.`,
+								paths: [e.path],
+								batch: {
+									key: `moved-out\0${what}\0${from.path}\0${where}`,
+									summary: (n) => `moved ${n} ${what}s out of the shared folder "${from.path}": they're ${where} now, and the other members no longer have them.`,
+								},
+							}
+						: {
+								kind: "preserved",
+								message: `Moved "${e.path}" into the shared folder "${to!.path}": its members can see this ${what} now.`,
+								paths: [e.path],
+								batch: { key: `moved-in\0${what}\0${to!.path}`, summary: (n) => `moved ${n} ${what}s into the shared folder "${to!.path}": its members can see them now.` },
+							},
+				);
 			}
 		}
 		if (e.kind !== "folder") return;

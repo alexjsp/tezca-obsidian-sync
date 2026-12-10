@@ -72,6 +72,21 @@ export interface MirrorNotice {
 	kind: "conflict" | "brake" | "preserved" | "error" | "config";
 	message: string;
 	paths?: string[];
+	/**
+	 * Notices with the same `key` say the same thing about different files: several of them close
+	 * together are shown as one, `summary(how many)`. Without it, a notice is only ever shown
+	 * together with exact repeats (conflicts and errors are summarised by kind instead).
+	 */
+	batch?: { key: string; summary: (count: number) => string };
+}
+
+function keptAfterDelete(vp: string): MirrorNotice {
+	return {
+		kind: "preserved",
+		message: `"${vp}" was deleted on another device but had local changes, so it was kept.`,
+		paths: [vp],
+		batch: { key: "deleted-kept", summary: (n) => `${n} files were deleted on another device but had local changes, so they were kept.` },
+	};
 }
 
 export function textOf(doc: DocSync): Y.Text {
@@ -1111,7 +1126,12 @@ export class DiskMirror {
 		if (e) return this.touch(e.id);
 		if ((await this.vault.size(vp)) !== null && !this.localOnly.has(vp)) {
 			this.addLocalOnly(vp);
-			this.notices.emit({ kind: "preserved", message: `"${vp}" is in a shared folder that is view-only for you, so it stays on this device only.`, paths: [vp] });
+			this.notices.emit({
+				kind: "preserved",
+				message: `"${vp}" is in a shared folder that is view-only for you, so it stays on this device only.`,
+				paths: [vp],
+				batch: { key: "view-only", summary: (n) => `${n} files are in a shared folder that is view-only for you, so they stay on this device only.` },
+			});
 		}
 	}
 
@@ -1625,7 +1645,12 @@ export class DiskMirror {
 				this.addLocalOnly(p);
 				await this.selfRename(vp, p);
 				this.dropBaseline(e.id);
-				this.notices.emit({ kind: "preserved", message: `"${vp}" was deleted on another device before your version of it synced, so yours is kept as "${p}".`, paths: [vp, p] });
+				this.notices.emit({
+					kind: "preserved",
+					message: `"${vp}" was deleted on another device before your version of it synced, so yours is kept as "${p}".`,
+					paths: [vp, p],
+					batch: { key: "deleted-kept-copy", summary: (n) => `${n} files were deleted on another device before your versions of them synced, so yours are kept as copies.` },
+				});
 				return;
 			}
 			await this.selfRemove(vp);
@@ -1639,7 +1664,7 @@ export class DiskMirror {
 			// Local edits since last sync beat the remote delete: revive; verifyBlob uploads them.
 			this.index.revive(e.id, this.toRel(vp)!, LOCAL_ORIGIN);
 			this.touch(e.id);
-			this.notices.emit({ kind: "preserved", message: `"${vp}" was deleted on another device but had local changes, so it was kept.`, paths: [vp] });
+			this.notices.emit(keptAfterDelete(vp));
 			return;
 		}
 		const D = (await this.readText(vp)) ?? "";
@@ -1658,7 +1683,7 @@ export class DiskMirror {
 			} finally {
 				this.space.release(e.id);
 			}
-			this.notices.emit({ kind: "preserved", message: `"${vp}" was deleted on another device but had local changes, so it was kept.`, paths: [vp] });
+			this.notices.emit(keptAfterDelete(vp));
 			return;
 		}
 		// Unknown baseline: preserve locally without reviving.
@@ -1667,6 +1692,7 @@ export class DiskMirror {
 			kind: "preserved",
 			message: `"${vp}" was deleted on another device; your local copy is kept but no longer synced.`,
 			paths: [vp],
+			batch: { key: "deleted-unsynced", summary: (n) => `${n} files were deleted on another device; your local copies are kept but no longer synced.` },
 		});
 	}
 

@@ -1,8 +1,10 @@
-// Sync notices that arrive in a burst (a first sync, a reconnect) are shown as one summary per
-// kind instead of a stack of them. Nothing is dropped: every notice is in its summary.
+// Sync notices that arrive in a burst (a first sync, a reconnect) are shown as one summary instead
+// of a stack of them: conflicts together, errors together, and other notices only with ones saying
+// the same thing about other files (MirrorNotice.batch). Nothing is dropped: every notice is in
+// its summary.
 import type { MirrorNotice } from "../core/mirror";
 
-/** Notices of one kind this close together share a summary. */
+/** Notices of one batch this close together share a summary. */
 export const BATCH_WINDOW_MS = 2000;
 /** How many messages a summary lists before "and N more". */
 export const SUMMARY_LINES = 3;
@@ -10,6 +12,12 @@ export const SUMMARY_LINES = 3;
 /** A summary on screen. `update` shows the batch as it now is; false if it's gone (expired or dismissed). */
 export interface NoticeView {
 	update(items: readonly MirrorNotice[]): boolean;
+}
+
+/** Which notices may share a summary: all conflicts, all errors, and otherwise notices with the same batch key (or exact repeats). */
+export function batchKey(n: MirrorNotice): string {
+	if (n.kind === "conflict" || n.kind === "error") return n.kind;
+	return n.batch ? `${n.kind}\0batch\0${n.batch.key}` : `${n.kind}\0message\0${n.message}`;
 }
 
 export class NoticeBatcher {
@@ -23,7 +31,8 @@ export class NoticeBatcher {
 
 	add(n: MirrorNotice): void {
 		const t = this.now();
-		const b = this.open.get(n.kind);
+		const key = batchKey(n);
+		const b = this.open.get(key);
 		if (b && t - b.last <= this.windowMs) {
 			b.items.push(n);
 			b.last = t;
@@ -32,7 +41,7 @@ export class NoticeBatcher {
 			return;
 		}
 		const items = [n];
-		this.open.set(n.kind, { items, last: t, view: this.show(items) });
+		this.open.set(key, { items, last: t, view: this.show(items) });
 	}
 }
 
@@ -66,11 +75,13 @@ export function summarize(items: readonly MirrorNotice[]): NoticeSummary {
 	const kind = items[0].kind;
 	if (kind === "conflict")
 		return { text: `Tezca: ${items.length} conflicts. Kept your versions as conflict copies.`, lines: [], more: 0, action: "list" };
-	let text: string;
 	if (kind === "error") {
 		// The same file can fail more than once (each retry): count files, not notices.
 		const files = items.every((n) => n.paths?.length) ? new Set(items.map((n) => n.paths![0])).size : 0;
-		text = files ? `Tezca: couldn't sync ${files} ${files === 1 ? "file" : "files"}:` : `Tezca: ${messages.length} sync errors:`;
-	} else text = `Tezca: ${messages.length} updates about your files:`;
-	return { text, lines: messages.slice(0, SUMMARY_LINES), more: Math.max(0, messages.length - SUMMARY_LINES), action: "list" };
+		const text = files ? `Tezca: couldn't sync ${files} ${files === 1 ? "file" : "files"}:` : `Tezca: ${messages.length} sync errors:`;
+		return { text, lines: messages.slice(0, SUMMARY_LINES), more: Math.max(0, messages.length - SUMMARY_LINES), action: "list" };
+	}
+	// Other notices share a summary only when they say the same thing about different files (batchKey).
+	const text = items[0].batch?.summary(messages.length) ?? `${messages.length} updates about your files.`;
+	return { text: `Tezca: ${text}`, lines: [], more: 0, action: "list" };
 }

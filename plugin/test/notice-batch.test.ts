@@ -5,6 +5,12 @@ import { NoticeBatcher, summarize, type NoticeView } from "../src/obsidian/notic
 
 const conflict = (p: string): MirrorNotice => ({ kind: "conflict", message: `Edited here and elsewhere: kept your version as "${p} (conflict)"`, paths: [p, `${p} (conflict)`] });
 const error = (p: string, why = "offline"): MirrorNotice => ({ kind: "error", message: `Couldn't sync "${p}" (${why}).`, paths: [p] });
+const movedOut = (p: string): MirrorNotice => ({
+	kind: "preserved",
+	message: `Moved "${p}" out of the shared folder "Y": it's now private.`,
+	paths: [p],
+	batch: { key: "out of Y", summary: (n) => `moved ${n} files out of the shared folder "Y": they're private now.` },
+});
 
 /** A batcher whose notices are recorded, with a clock the test moves. */
 function setup() {
@@ -57,6 +63,22 @@ describe("NoticeBatcher", () => {
 		expect(shown.map((s) => s.items.map((n) => n.kind))).toEqual([["conflict", "conflict"], ["error"]]);
 	});
 
+	it("shows other notices on their own unless they say the same thing about other files", () => {
+		const { b, shown } = setup();
+		b.add(movedOut("a.md"));
+		b.add({ kind: "preserved", message: '"x.md" was deleted on another device but had local changes, so it was kept.', paths: ["x.md"] });
+		b.add(movedOut("b.md"));
+		b.add({ kind: "preserved", message: "The shared folder was removed." });
+		b.add({ kind: "preserved", message: "The shared folder was removed." });
+		b.add({ ...movedOut("c.md"), batch: { key: "elsewhere", summary: (n) => `${n} elsewhere` } });
+		expect(shown.map((s) => s.items.map((n) => n.paths?.[0] ?? n.message))).toEqual([
+			["a.md", "b.md"],
+			["x.md"],
+			["The shared folder was removed.", "The shared folder was removed."],
+			["c.md"],
+		]);
+	});
+
 	it("shows the whole batch again if its notice was closed mid-burst, so nothing is lost", () => {
 		const { b, shown, at } = setup();
 		b.add(error("a.md"));
@@ -103,11 +125,13 @@ describe("summarize", () => {
 		expect(s.text).toBe("Tezca: 2 sync errors:");
 	});
 
-	it("summarises other kinds with their messages", () => {
-		const s = summarize([
-			{ kind: "preserved", message: "one", paths: ["a"] },
-			{ kind: "preserved", message: "two", paths: ["b"] },
-		]);
-		expect(s).toEqual({ text: "Tezca: 2 updates about your files:", lines: ["one", "two"], more: 0, action: "list" });
+	it("sums up notices saying the same thing with their own summary, listing them on click", () => {
+		expect(summarize([movedOut("a.md")]).text).toBe('Tezca: Moved "a.md" out of the shared folder "Y": it\'s now private.');
+		expect(summarize([movedOut("a.md"), movedOut("b.md"), movedOut("a.md"), movedOut("c.md")])).toEqual({
+			text: 'Tezca: moved 3 files out of the shared folder "Y": they\'re private now.',
+			lines: [],
+			more: 0,
+			action: "list",
+		});
 	});
 });
