@@ -45,6 +45,8 @@ export interface ConnectionOptions {
 	 * there in our name). Typically pins the first id seen.
 	 */
 	checkServerId?: (serverId: string) => Promise<boolean>;
+	/** How long a socket may take to finish signing in before we try again. */
+	authTimeoutMs?: number;
 }
 
 export class ServerError extends Error {
@@ -79,6 +81,7 @@ export class HostConnection {
 	private attempt = 0;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 	private pingTimer: ReturnType<typeof setInterval> | null = null;
+	private authTimer: ReturnType<typeof setTimeout> | null = null;
 	private lastRx = 0;
 	private nextRid = 1;
 	private readonly pending = new Map<number, { resolve: (f: ServerMsg) => void; reject: (e: Error) => void }>();
@@ -103,10 +106,13 @@ export class HostConnection {
 		this.setStatus("stopped");
 	}
 
-	/** Force an immediate reconnect attempt (e.g. user command, network change). */
+	/**
+	 * Force an immediate reconnect attempt (e.g. user command, network change). An attempt still
+	 * connecting is replaced: after a network change it may be stuck on a dead socket.
+	 */
 	reconnectNow(): void {
 		if (this.stopped) return;
-		if (this.status === "online" || this.status === "connecting") return;
+		if (this.status === "online") return;
 		if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
 		this.attempt = 0;
 		this.connect();
@@ -190,6 +196,13 @@ export class HostConnection {
 		}
 		ws.binaryType = "arraybuffer";
 		this.ws = ws;
+		// The keepalive only starts once signed in: until then, give up on a silent host here.
+		this.authTimer = setTimeout(() => {
+			this.authTimer = null;
+			if (this.ws !== ws || this.status === "online") return;
+			log.info("signing in timed out, reconnecting");
+			this.onDisconnected();
+		}, this.opts.authTimeoutMs ?? 15_000);
 		ws.onmessage = (ev) => {
 			if (this.ws !== ws) return;
 			this.lastRx = Date.now();
@@ -221,24 +234,32 @@ export class HostConnection {
 				const challenge = m.value;
 				const ws = this.ws;
 				const check = this.opts.checkServerId?.(challenge.serverId) ?? Promise.resolve(true);
-				void check.then((ok) => {
-					if (this.ws !== ws) return;
-					if (!ok) {
-						log.error(`${this.opts.host} presented a different server identity than before; not signing in`);
-						this.fatal("unauthorized");
-						return;
-					}
-					const { identity, deviceId, clientVersion } = this.opts;
-					this.rawSend({
-						case: "hello",
-						value: { signPk: identity.signPk, deviceId, protocolVersion: PROTOCOL_VERSION, clientVersion },
-					});
-					const sig = sign(identity, sigMsg.auth(challenge.serverId, challenge.nonce, identity.signPk, deviceId));
-					this.rawSend({ case: "auth", value: { sig } });
-				});
+				void check.then(
+					(ok) => {
+						if (this.ws !== ws) return;
+						if (!ok) {
+							log.error(`${this.opts.host} presented a different server identity than before; not signing in`);
+							this.fatal("unauthorized");
+							return;
+						}
+						const { identity, deviceId, clientVersion } = this.opts;
+						this.rawSend({
+							case: "hello",
+							value: { signPk: identity.signPk, deviceId, protocolVersion: PROTOCOL_VERSION, clientVersion },
+						});
+						const sig = sign(identity, sigMsg.auth(challenge.serverId, challenge.nonce, identity.signPk, deviceId));
+						this.rawSend({ case: "auth", value: { sig } });
+					},
+					(e) => {
+						if (this.ws !== ws) return;
+						log.warn(`couldn't check ${this.opts.host}'s server identity`, e);
+						this.onDisconnected();
+					},
+				);
 				return;
 			}
 			case "authOk":
+				this.clearAuthTimer();
 				this.authInfo = m.value;
 				this.attempt = 0;
 				this.lastRx = Date.now();
@@ -294,9 +315,15 @@ export class HostConnection {
 		}, 25_000);
 	}
 
+	private clearAuthTimer() {
+		if (this.authTimer) clearTimeout(this.authTimer);
+		this.authTimer = null;
+	}
+
 	private teardown() {
 		if (this.pingTimer) clearInterval(this.pingTimer);
 		this.pingTimer = null;
+		this.clearAuthTimer();
 		const ws = this.ws;
 		this.ws = null;
 		if (ws) {
