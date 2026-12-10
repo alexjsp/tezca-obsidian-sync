@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.1 (2026-12-10)
+
+### Plugin
+
+- Files deleted on another device but kept on this one can be synced again, from Tezca's settings or the command palette.
+- Notes and canvases larger than 4 MiB sync.
+- A note the server refuses is no longer emptied when the server has nothing for it.
+- A settings file or note kept after a delete on another device syncs again once another device has a newer version of it.
+- A settings file Obsidian rewrote after it was deleted, while Tezca wasn't running, syncs as a new file instead of staying on this device only.
+
 ## 0.6.0 (2026-12-10)
 
 **Server update needed:** this release changes the server too, so update it along with the plugin ([how](https://github.com/alexjsp/tezca-obsidian-sync#updating)).

@@ -1,7 +1,7 @@
 {
   "id": "tezca-sync",
   "name": "Tezca Sync",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "minAppVersion": "1.15.1",
   "description": "Sync your vault live through your own server, end-to-end encrypted, and edit shared folders together with live cursors.",
   "author": "Alex Stevenson-Price",
