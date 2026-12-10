@@ -133,6 +133,9 @@ func (s *Store) spaces(ctx context.Context, signPk []byte, only string) ([]Space
 			sp.Keys = append(sp.Keys, k)
 		}
 		krows.Close()
+		if err := krows.Err(); err != nil {
+			return nil, err
+		}
 		mrows, err := s.r.QueryContext(ctx, `SELECT m.sign_pk, COALESCE(u.box_pk, x''), m.role FROM members m
 			LEFT JOIN users u ON u.sign_pk = m.sign_pk WHERE m.space_id = ? ORDER BY m.role, m.sign_pk`, sp.SpaceID)
 		if err != nil {
@@ -147,6 +150,9 @@ func (s *Store) spaces(ctx context.Context, signPk []byte, only string) ([]Space
 			sp.Members = append(sp.Members, m)
 		}
 		mrows.Close()
+		if err := mrows.Err(); err != nil {
+			return nil, err
+		}
 	}
 	return out, nil
 }
