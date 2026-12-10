@@ -3,7 +3,9 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -346,5 +348,69 @@ func TestValidID(t *testing.T) {
 		if ValidID(bad) {
 			t.Errorf("%q should be invalid", bad)
 		}
+	}
+}
+
+// TestUpgradeFromV4 opens a database written by a v4 server: the remaining migrations run, the
+// update log's arrival times are backfilled, and its rows still read back.
+func TestUpgradeFromV4(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := sql.Open("sqlite", dsn(filepath.Join(dir, "tezca.db"), false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range migrations[:4] {
+		if _, err := db.Exec(m); err != nil {
+			t.Fatalf("migration %d: %v", i+1, err)
+		}
+	}
+	for _, q := range []string{
+		`PRAGMA user_version = 4`,
+		`INSERT INTO users(sign_pk, box_pk, role, created_at) VALUES(x'01', x'02', 1, 1000)`,
+		`INSERT INTO spaces(space_id, kind, epoch, meta, meta_epoch, created_by, created_at) VALUES('` + sp + `', 0, 0, NULL, 0, x'01', 1000)`,
+		`INSERT INTO members(space_id, sign_pk, role) VALUES('` + sp + `', x'01', 0)`,
+		`INSERT INTO docs(space_id, doc_id, latest_seq, snapshot_seq, updates_since_snapshot, bytes_since_snapshot) VALUES('` + sp + `', 'd', 3, 1, 2, 4)`,
+		`INSERT INTO updates(space_id, doc_id, seq, epoch, author, payload, sig) VALUES('` + sp + `', 'd', 2, 0, x'01', x'aa', x'bb'), ('` + sp + `', 'd', 3, 0, x'01', x'cc', x'dd')`,
+		`INSERT INTO snapshots(space_id, doc_id, base_seq, epoch, author, payload, sig, created_at) VALUES('` + sp + `', 'd', 1, 0, x'01', x'eeee', x'ff', 5000)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	db.Close()
+
+	before := time.Now().UnixMilli() / 1000 * 1000
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	var v int
+	if err := s.r.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil || v != len(migrations) {
+		t.Fatalf("user_version %d (%v), want %d", v, err, len(migrations))
+	}
+	if u, err := s.GetUser(ctx, []byte{1}); err != nil || !bytes.Equal(u.BoxPk, []byte{2}) || u.CreatedAt != 1000 {
+		t.Fatalf("user after upgrade: %v %+v", err, u)
+	}
+	if space, err := s.GetSpace(ctx, sp, []byte{1}); err != nil || space.Role != 0 || len(space.Members) != 1 {
+		t.Fatalf("space after upgrade: %v %+v", err, space)
+	}
+	var got []Update
+	err = s.UpdateRange(ctx, sp, "d", 0, 100, 100, 1<<20, func(b []Update) error {
+		got = append(got, b...)
+		return nil
+	})
+	if err != nil || len(got) != 2 || got[0].Seq != 2 || got[1].Seq != 3 || !bytes.Equal(got[1].Payload, []byte{0xcc}) {
+		t.Fatalf("updates after upgrade: %v %+v", err, got)
+	}
+	for _, u := range got {
+		if u.CreatedAt < before || u.CreatedAt > time.Now().UnixMilli() {
+			t.Fatalf("update %d created_at %d not backfilled to the upgrade time", u.Seq, u.CreatedAt)
+		}
+	}
+	vs, err := s.ListVersions(ctx, sp, "d")
+	if err != nil || !reflect.DeepEqual(vs, []Version{{BaseSeq: 1, CreatedAt: 5000, Author: []byte{1}, Size: 2, Epoch: 0}}) {
+		t.Fatalf("versions after upgrade: %v %+v", err, vs)
 	}
 }
