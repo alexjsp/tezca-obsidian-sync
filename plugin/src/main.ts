@@ -100,12 +100,7 @@ export default class TezcaPlugin extends Plugin {
 		this.registerEditorExtension(this.editors.extension());
 
 		addIcon("tezca", TEZCA_ICON);
-		this.addRibbonIcon("tezca", "Tezca Sync", () => {
-			// Open this plugin's settings tab.
-			const setting = (this.app as unknown as { setting: { open(): void; openTabById(id: string): void } }).setting;
-			setting.open();
-			setting.openTabById(this.manifest.id);
-		});
+		this.addRibbonIcon("tezca", "Tezca Sync", () => this.openSettings());
 
 		this.statusEl = this.addStatusBarItem();
 		this.statusEl.addClass("tezca-status");
@@ -244,6 +239,16 @@ export default class TezcaPlugin extends Plugin {
 	}
 
 	// ───────────── settings & identity ─────────────
+
+	/** Open this plugin's settings tab. */
+	openSettings() {
+		const setting = (this.app as unknown as { setting: { open(): void; openTabById(id: string): void } }).setting;
+		setting.open();
+		setting.openTabById(this.manifest.id);
+	}
+
+	/** Set up for this vault, but this device doesn't have the identity key (seen at the last start). */
+	identityMissing = false;
 
 	async loadSettings() {
 		this.settings = settingsFrom(await this.loadData());
@@ -386,8 +391,10 @@ export default class TezcaPlugin extends Plugin {
 			return this.renderStatus();
 		}
 		this.identity = await this.loadIdentity();
+		this.identityMissing = !this.identity;
 		if (!this.identity) {
-			new Notice("Tezca: this device's identity key is missing. Re-pair it or restore with your recovery key in settings.", 10000);
+			new Notice("Tezca: this device's key is missing. Restore it with your recovery key, or pair from another device, in Tezca's settings.", 10000);
+			this.settingTab.display();
 			return this.renderStatus();
 		}
 		this.vaultStore = await IdbStore.open(`tezca-vault-${this.settings.deviceId}`);
@@ -504,6 +511,7 @@ export default class TezcaPlugin extends Plugin {
 		let text: string;
 		let cls: StatusState;
 		if (!this.isConfigured) [text, cls] = ["Tezca: not set up", "off"];
+		else if (this.identityMissing) [text, cls] = ["Tezca: this device's key is missing", "err"];
 		else if (!this.engine) [text, cls] = ["Tezca: stopped", "off"];
 		else {
 			const [label, state] = statusLabel(this.lastStatus ?? this.engine.currentStatus());
@@ -523,18 +531,19 @@ export default class TezcaPlugin extends Plugin {
 			label += ". You haven't confirmed you saved your recovery key.";
 		}
 		el.setAttr("aria-label", label);
-		el.toggleClass("mod-clickable", cls === "paused" || remind);
+		el.toggleClass("mod-clickable", cls === "paused" || remind || this.identityMissing);
 	}
 
 	/** The status bar was clicked: offer what it's asking for. */
 	private onStatusClick() {
-		if (this.engine?.currentStatus().paused) this.showBrakeChoice();
+		if (this.identityMissing && this.isConfigured) this.openSettings();
+		else if (this.engine?.currentStatus().paused) this.showBrakeChoice();
 		else if (this.recoveryKeyReminder) void this.showRecoveryKey();
 	}
 
 	/** Remind about the recovery key: set up here, but closed without confirming it was saved. */
 	get recoveryKeyReminder(): boolean {
-		return !this.settings.recoveryKeySaved && (this.isConfigured || this.guestJoinUnfinished);
+		return !this.settings.recoveryKeySaved && !this.identityMissing && (this.isConfigured || this.guestJoinUnfinished);
 	}
 
 	/** Show the recovery key of a new identity, and remember whether they confirmed saving it. */
@@ -830,7 +839,7 @@ export default class TezcaPlugin extends Plugin {
 		}[action];
 		let [title, message, ok] = texts;
 		if (action === "share" && !this.isConfigured) return true; // the guest flow asks, with more detail
-		if (action !== "share" && this.isConfigured)
+		if (action !== "share" && this.isConfigured && !this.identityMissing)
 			message += ` This vault is currently connected to ${hostName(this.settings.host)}: continuing disconnects it there (your files stay). Make sure you have that account's recovery key.`;
 		if (!isSecureHost(host)) {
 			message += ` Warning: ${where} doesn't use HTTPS, so anyone on the network between you could read or change what's sent, including the keys that unlock your notes.`;
@@ -840,7 +849,7 @@ export default class TezcaPlugin extends Plugin {
 	}
 
 	private async confirmReplace(): Promise<boolean> {
-		if (!this.isConfigured) return true;
+		if (!this.isConfigured || this.identityMissing) return true;
 		return confirm(
 			this.app,
 			"Replace sync setup?",
@@ -1033,6 +1042,7 @@ export default class TezcaPlugin extends Plugin {
 		await this.stopEngine();
 		this.settings.spaceId = "";
 		this.settings.host = "";
+		this.identityMissing = false;
 		await this.saveSettings();
 		this.renderStatus();
 		this.settingTab.display();

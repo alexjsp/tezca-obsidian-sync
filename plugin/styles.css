@@ -7,6 +7,7 @@
 .tezca-status-warn-icon svg { width: 12px; height: 12px; }
 .tezca-status[data-state="paused"] .tezca-status-dot { background: var(--color-yellow); }
 .tezca-status[data-state="err"] .tezca-status-dot { background: var(--color-red); }
+.tezca-status.mod-clickable { cursor: pointer; }
 .tezca-copy-phrase { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; padding: 10px 16px; height: auto; margin: 0 0 1em; font-weight: var(--font-semibold); }
 .tezca-copy-phrase.is-copied { color: var(--color-green); }
 .tezca-copy-icon { display: inline-flex; }
@@ -73,6 +74,7 @@
 .tezca-hero-setup .tezca-hero-actions { margin: 6px 0 2px; }
 .tezca-hero-icon { flex: none; width: 48px; height: 48px; border-radius: 12px; display: flex; align-items: center; justify-content: center; background: var(--interactive-accent); color: var(--text-on-accent); }
 .tezca-hero-icon svg { width: 28px; height: 28px; }
+.tezca-hero-missing .tezca-hero-icon { background: var(--background-modifier-error); color: var(--text-on-accent); }
 .tezca-avatar-hero { width: 52px; height: 52px; font-size: 22px; }
 .tezca-pill { display: inline-flex; align-items: center; gap: 6px; font-size: var(--font-ui-smaller); font-weight: var(--font-medium); padding: 2px 9px 2px 7px; border-radius: 999px; background: var(--background-modifier-hover); color: var(--text-normal); }
 .tezca-pill .tezca-status-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); }

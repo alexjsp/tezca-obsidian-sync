@@ -66,6 +66,31 @@ export class TezcaSettingTab extends PluginSettingTab {
 			return;
 		}
 
+		if (p.identityMissing) {
+			// Set up for this vault, but without this device's key nothing can sync.
+			const hero = containerEl.createDiv({ cls: "tezca-hero tezca-hero-setup tezca-hero-missing" });
+			const icon = hero.createDiv({ cls: "tezca-hero-icon" });
+			setIcon(icon, "key-round");
+			const body = hero.createDiv({ cls: "tezca-hero-body" });
+			body.createDiv({ cls: "tezca-hero-title", text: "This device's key is missing" });
+			body.createDiv({
+				cls: "tezca-hero-sub",
+				text: "Tezca is set up for this vault, but this device doesn't have its key. Restore it with your recovery key, or pair from another device.",
+			});
+			const actions = body.createDiv({ cls: "tezca-hero-actions" });
+			new ButtonComponent(actions).setButtonText("Restore with recovery key").setCta().onClick(() => void p.restoreFromPhrase());
+			new ButtonComponent(actions).setButtonText("Paste pairing link").onClick(() => void p.setupFromLinkOrCode());
+			body.createDiv({ cls: "tezca-hero-note", text: `Your account is on ${hostLabel(p.settings.host)}. For a pairing link, choose "Pair device" in Tezca's settings on another of your devices.` });
+			heading(containerEl, "Your profile");
+			this.profileRow(containerEl);
+			heading(containerEl, "Advanced");
+			new Setting(containerEl)
+				.setName("Disconnect this vault")
+				.setDesc("Stop trying to sync on this device. Your files stay as they are.")
+				.addButton((b) => b.setButtonText("Disconnect").setWarning().onClick(() => void p.disconnect()));
+			return;
+		}
+
 		// ── Account card: who you are, and the state of sync ──
 		const hero = containerEl.createDiv({ cls: "tezca-hero" });
 		this.avatarEl = hero.createSpan({ cls: "tezca-avatar tezca-avatar-hero" });
