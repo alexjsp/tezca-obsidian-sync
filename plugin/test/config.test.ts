@@ -257,6 +257,50 @@ describe("settings files are known by their path", () => {
 		expect(renamed(vb(b))).toEqual([]);
 		expect(await text(va, ".obsidian/themes/T/theme.css")).toBe("v2");
 	});
+
+	it("a settings folder that can't be listed at startup isn't taken as deleted, and the rest still syncs", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const va = new MemoryVault();
+		va.files.set(".obsidian/app.json", "{}");
+		va.files.set(".obsidian/snippets/x.css", "body{}");
+		va.files.set("note.md", "hi");
+		const a = await start(host, id, spaceId, "A", ALL, va);
+		const b = await start(host, id, spaceId, "B", ALL, new UnlistableVault());
+		await eventually(async () => (await text(b.vault, ".obsidian/snippets/x.css")) === "body{}", 5000, "settings on B");
+		await converged(a, b);
+		await b.engine.stop();
+		clients = clients.filter((c) => c !== b);
+
+		// While B is closed, A edits the note; then B starts with its config folder unlistable.
+		await a.vault.userWrite("note.md", "hi from A");
+		await a.engine.idle();
+		const vault = b.vault as UnlistableVault;
+		vault.unlistable = ".obsidian";
+		// A copy of a settings file elsewhere: not that file, moved (it is unknown, not missing).
+		vault.files.set("copy.css", "body{}");
+		const b2 = await start(host, id, spaceId, "B", ALL, vault, b.store);
+		await eventually(() => vault.files.get("note.md") === "hi from A", 5000, "note synced");
+		await eventually(async () => (await text(va, "copy.css")) === "body{}", 5000, "the copy synced as a new file");
+		await a.engine.idle();
+		await b2.engine.idle();
+		const paths = b2.engine.mirror!.index.live().map((e) => e.path);
+		expect(paths).toContain(".obsidian/snippets/x.css");
+		expect(paths).toContain(".obsidian/app.json");
+		expect(await text(vault, ".obsidian/snippets/x.css")).toBe("body{}");
+		expect(await text(va, ".obsidian/snippets/x.css")).toBe("body{}");
+		expect(await text(va, ".obsidian/app.json")).toBe("{}");
+	});
 });
+
+/** A vault whose listing can't see inside one folder (it reports it as unlisted, like the Obsidian adapter). */
+class UnlistableVault extends MemoryVault {
+	unlistable: string | null = null;
+	override async list() {
+		const all = await super.list();
+		const u = this.unlistable;
+		if (!u) return all;
+		return [...all.filter((i) => i.path !== u && !i.path.startsWith(u + "/")), { path: u, kind: "folder" as const, unlisted: true as const }];
+	}
+}
 
 const vb = (c: Client) => c.vault;

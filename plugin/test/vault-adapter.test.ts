@@ -62,6 +62,16 @@ describe("config folder scan", () => {
 		expect(await scan(v)).toEqual([{ type: "delete", path: ".obsidian/plugins/p/main.js", kind: "file" }]);
 	});
 
+	it("the vault listing marks a config folder it can't list, and still lists the rest", async () => {
+		const fs = fakeApp();
+		const v = new ObsidianVault(fs.app, true);
+		fs.failList.add(".obsidian/plugins/p");
+		const items = await v.list();
+		expect(items).toContainEqual({ path: ".obsidian/plugins/p", kind: "folder", unlisted: true });
+		expect(items).toContainEqual({ path: ".obsidian/app.json", kind: "file" });
+		expect(items.some((i) => i.path.startsWith(".obsidian/plugins/p/"))).toBe(false);
+	});
+
 	it("a file that can't be stat'ed is unchanged, not deleted", async () => {
 		const fs = fakeApp();
 		const v = new ObsidianVault(fs.app, true);

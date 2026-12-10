@@ -627,17 +627,29 @@ export class DiskMirror {
 	private async reconcileAll(force = false): Promise<void> {
 		// 1. deterministic resolution of path collisions in the index
 		this.resolveCollisions();
-		let { byPath } = this.index.resolvePaths();
-
 		const disk = await this.vault.list();
+		// Folders whose contents couldn't be listed (e.g. the config folder, unreadable for a moment):
+		// entries in them are left alone this time, neither missing nor new as far as we know. The
+		// next successful scan picks them up.
+		const unlisted = disk.filter((i) => i.unlisted).map((i) => i.path);
+		if (unlisted.length) log.warn(`couldn't list ${unlisted.join(", ")}; leaving what's in them for now`);
+		const unknown = (rel: string) => unlisted.some((d) => this.toVault(rel) === d || this.toVault(rel).startsWith(d + "/"));
+		const resolve = () => {
+			const all = this.index.resolvePaths().byPath;
+			if (!unlisted.length) return all;
+			return new Map([...all].filter(([, e]) => !unknown(e.path)));
+		};
+		let byPath = resolve();
+
 		const diskFiles = new Map<string, string>(); // canonical rel → actual vault path
 		const diskFolders = new Map<string, string>();
 		for (const item of disk) {
 			if (!this.inScope(item.path, item.kind)) continue;
 			const rel = this.toRel(item.path)!;
+			if (unknown(rel)) continue;
 			(item.kind === "file" ? diskFiles : diskFolders).set(canonicalPath(rel), item.path);
 		}
-		if (await this.detectOfflineRenames(byPath, diskFiles)) byPath = this.index.resolvePaths().byPath;
+		if (await this.detectOfflineRenames(byPath, diskFiles)) byPath = resolve();
 		const allFiles = new Map(diskFiles);
 
 		const plan: (() => Promise<void>)[] = [];
@@ -732,7 +744,10 @@ export class DiskMirror {
 		// 5. tombstones with baselines whose file is gone everywhere: forget the baseline. Only once
 		//    the plan has run: until then a step may still need it to recognise the deleted file.
 		plan.push(async () => {
-			for (const e of tombs) if (!handled.has(e.id) && this.state.baselines[e.id] && this.index.get(e.id)?.deleted) this.dropBaseline(e.id);
+			for (const e of tombs) {
+				const b = this.state.baselines[e.id];
+				if (!handled.has(e.id) && b && !unknown(b.path) && this.index.get(e.id)?.deleted) this.dropBaseline(e.id);
+			}
 		});
 
 		// 6. safety brake

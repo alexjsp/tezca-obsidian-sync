@@ -3,6 +3,11 @@
 export interface VaultItem {
 	path: string;
 	kind: "file" | "folder";
+	/**
+	 * A folder whose contents couldn't be listed just now: what's inside is unknown (not missing),
+	 * so nothing in it may be taken as deleted.
+	 */
+	unlisted?: true;
 }
 
 export type VaultEvent =

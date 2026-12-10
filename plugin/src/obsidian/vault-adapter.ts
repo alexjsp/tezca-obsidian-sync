@@ -28,8 +28,9 @@ export class ObsidianVault implements VaultAdapter {
 	}
 
 	/**
-	 * Everything in the config folder. Throws if a folder that is still there can't be listed: a
-	 * partial list would make its files look deleted (and the deletes would reach every device).
+	 * Everything in the config folder. A folder that is still there but can't be listed comes back
+	 * marked `unlisted`: leaving it out would make its files look deleted (and the deletes would
+	 * reach every device).
 	 */
 	private async listConfig(dir = this.vault.configDir, out: VaultItem[] = []): Promise<VaultItem[]> {
 		let listed: { files: string[]; folders: string[] };
@@ -38,7 +39,9 @@ export class ObsidianVault implements VaultAdapter {
 		} catch (e) {
 			// Removed since its parent was listed: it is simply gone.
 			if (!(await this.adapter.exists(dir).catch(() => true))) return out;
-			throw e;
+			log.warn(`couldn't list ${dir}`, e);
+			out.push({ path: dir, kind: "folder", unlisted: true });
+			return out;
 		}
 		for (const f of listed.files) out.push({ path: f, kind: "file" });
 		for (const d of listed.folders) {
@@ -224,14 +227,9 @@ export class ObsidianVault implements VaultAdapter {
 
 	/** Compare config files against what we've seen; emit create/modify/delete for the differences. */
 	private async scanConfig(quiet = false) {
-		let items: VaultItem[];
-		try {
-			items = await this.listConfig();
-		} catch (e) {
-			// Try again next scan; reporting what couldn't be listed as deleted would delete it everywhere.
-			log.warn("couldn't list the config folder", e);
-			return;
-		}
+		const items = await this.listConfig();
+		// Try again next scan; reporting what couldn't be listed as deleted would delete it everywhere.
+		if (items.some((i) => i.unlisted)) return;
 		const now = new Map<string, number>();
 		for (const item of items) {
 			if (item.kind !== "file") continue;
