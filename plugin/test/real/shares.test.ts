@@ -1,6 +1,7 @@
 // Shared folders (M3) end to end against the real Go server: protocol.md "Shares (M3)".
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { bytesFingerprint } from "../../src/core/crypto";
+import { DiskMirror } from "../../src/core/mirror";
 import { linkParams } from "../../src/core/setup";
 import { MemoryVault } from "../../src/core/vault";
 import { eventually } from "../helpers";
@@ -76,6 +77,40 @@ describe("shared folders (real server)", () => {
 		// The root space no longer holds the shared files (no duplicates in Alex's private space).
 		const rootPaths = a1.engine.mirror!.index.live().map((e) => e.path);
 		expect(rootPaths.some((p) => p.startsWith("Family/"))).toBe(false);
+	});
+
+	it("sharing a folder doesn't duplicate its files on the owner's other devices", async () => {
+		const alex = await claimAdmin(server, "Alex");
+		const a1 = await device(alex, "a1", { "Garden/Plan.md": "# Plan\n", "Garden/Seeds.md": "- Tomatoes\n" });
+		const a2 = await device(alex, "a2");
+		await eventually(() => text(a2, "Garden/Seeds.md") === "- Tomatoes\n", 10_000, "a2 has the folder");
+		// Let the two devices start the share's reconcile together if both get there (each would find
+		// the share still empty on the server); a device that doesn't come along within a second
+		// isn't waited for.
+		const reconcile = DiskMirror.prototype.initialReconcile;
+		let arrived = 0;
+		let all!: () => void;
+		const together = new Promise<void>((r) => (all = r));
+		DiskMirror.prototype.initialReconcile = async function (this: DiskMirror) {
+			if (this.opts.mount) {
+				if (++arrived === 2) all();
+				await Promise.race([together, new Promise((r) => setTimeout(r, 1000))]);
+			}
+			return reconcile.call(this);
+		};
+		try {
+			const spaceId = await a1.engine.shareFolder("Garden", "Garden");
+			await eventually(() => a1.engine.shares.has(spaceId) && a2.engine.shares.has(spaceId), 10_000, "both devices mount the share");
+			const entries = (d: Device) => JSON.stringify(d.engine.shares.get(spaceId)!.mirror.index.live().map((e) => [e.id, e.path]).sort());
+			await eventually(() => !a2.engine.mounts!.get(spaceId)!.seeding && entries(a1) === entries(a2), 10_000, "both devices agree on the share's files");
+			await idle(a1, a2);
+			for (const d of [a1, a2]) {
+				expect([...d.vault.files.keys()].sort()).toEqual(["Garden/Plan.md", "Garden/Seeds.md"]);
+				expect(d.engine.shares.get(spaceId)!.mirror.index.live().map((e) => e.path).sort()).toEqual(["Plan.md", "Seeds.md"]);
+			}
+		} finally {
+			DiskMirror.prototype.initialReconcile = reconcile;
+		}
 	});
 
 	it("viewers can't change a share; their local edits are kept as conflict copies", async () => {

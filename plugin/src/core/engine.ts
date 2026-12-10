@@ -17,6 +17,9 @@ import type { LocalStore } from "./store";
 import { Emitter, log } from "./util";
 import type { VaultAdapter } from "./vault";
 
+/** How long a device waits for another of the user's devices to add a just-shared folder's files. */
+const SEEDING_WAIT_MS = 10 * 60_000;
+
 export interface EngineOptions {
 	/** The host of the user's root (or profile) space. */
 	host: string;
@@ -480,6 +483,7 @@ export class SyncEngine {
 				// First time on this device: never reconcile against an empty local index, or the
 				// files already on disk would be imported as duplicates of the share's entries.
 				await waitOnline(l.conn, 24 * 3600_000);
+				await this.waitForSeeding(m.spaceId);
 				await this.waitForServerState(l, space, 120_000);
 			} else await this.waitForServerState(l, space, this.opts.startupWaitMs ?? 8000);
 			const to = this.mounts?.get(m.spaceId)?.path;
@@ -498,6 +502,7 @@ export class SyncEngine {
 			// Where its folder is here, to follow a move made elsewhere while we're closed.
 			await this.opts.store.put(`mountPath/${m.spaceId}`, m.path);
 			await mirror.initialReconcile();
+			void this.finishSeeding(m.spaceId, space, mirror);
 			this.writeProfile(space);
 			log.info(`share ${m.spaceId} mounted at ${m.path} from ${l.host}`);
 			this.sharesChanged.emit();
@@ -517,6 +522,43 @@ export class SyncEngine {
 		if (this.stopped || !this.mounts?.get(space.spaceId)) return;
 		const fps = space.trustedFingerprints();
 		if (Object.keys(fps).length) this.mounts.addKeys(space.spaceId, fps, LOCAL_ORIGIN);
+	}
+
+	/**
+	 * Another of the user's devices just shared this folder and is still adding its files to the
+	 * share (Mount.seeding): wait for it, or this device, which has the same files on disk, would
+	 * add its own copies too and every file would end up twice ("name (abcdef).md"). Gives up after
+	 * a while (that device may be gone for good): then the files are added from here.
+	 */
+	private async waitForSeeding(spaceId: string): Promise<void> {
+		if (await this.opts.store.get(`seeding/${spaceId}`)) return; // we're the one adding them
+		const waiting = () => !this.stopped && !!this.mounts?.get(spaceId)?.seeding;
+		if (!waiting()) return;
+		let off = () => {};
+		await new Promise<void>((resolve) => {
+			const t = setTimeout(resolve, SEEDING_WAIT_MS);
+			off = this.mounts!.onChange(() => {
+				if (!waiting()) {
+					clearTimeout(t);
+					resolve();
+				}
+			});
+		});
+		off();
+	}
+
+	/** On the device that shared the folder: once its files are on the server, let the others go on. */
+	private async finishSeeding(spaceId: string, space: SpaceSync, mirror: DiskMirror): Promise<void> {
+		if (!(await this.opts.store.get(`seeding/${spaceId}`))) return;
+		await mirror.idle();
+		if (space.unsentDocs) {
+			let off = () => {};
+			await new Promise<void>((r) => (off = space.pendingChanged.on(() => space.unsentDocs || r())));
+			off();
+		}
+		if (this.stopped || this.shares.get(spaceId)?.space !== space) return; // (done after the next start)
+		this.mounts?.seeded(spaceId, LOCAL_ORIGIN);
+		await this.opts.store.delete(`seeding/${spaceId}`);
 	}
 
 	/** Follow a mount folder being moved or deleted (before the mirrors see the events). */
@@ -666,7 +708,9 @@ export class SyncEngine {
 		const info = await createSpace(l.conn, this.opts.identity, name, SpaceKind.SHARE, this.opts.store);
 		l.infos.set(info.spaceId, info);
 		await this.opts.store.put(`spaceinfo/${info.spaceId}`, toBinary(SpaceInfoSchema, info));
-		await root.mirror.handOver(folder, () => this.mounts!.set(info.spaceId, folder, LOCAL_ORIGIN));
+		// This device adds the folder's files to the share; the user's other devices wait for that.
+		await this.opts.store.put(`seeding/${info.spaceId}`, true);
+		await root.mirror.handOver(folder, () => this.mounts!.set(info.spaceId, folder, LOCAL_ORIGIN, undefined, true));
 		return info.spaceId;
 	}
 

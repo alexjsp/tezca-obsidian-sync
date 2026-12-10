@@ -404,6 +404,10 @@ share stores them as key anchors first (see "Key commitments"); entries without 
 entry under the folder. Other devices then stop syncing those paths in the root space without
 deleting the files (tombstones for paths now inside a mount only drop the baseline). The share's
 own mirror then imports the files on disk. Root-space history for those files stays in the root space.
+The new mount entry has `seeding: true` until the converting device's import has reached the
+server; until then the user's other devices (which have the same files on disk) don't open the
+share for the first time, or they would import the same files as separate entries (giving
+"name (abcdef)" copies of every file). They give up waiting after 10 minutes.
 
 **Leaving or being removed**: the mount is removed. Files stay on disk and the root space imports
 them as ordinary private files.

@@ -13,6 +13,11 @@ export interface Mount {
 	 * keyFingerprint). Another of the user's devices opening the share trusts matching keys.
 	 */
 	keys?: Record<string, string>;
+	/**
+	 * The device that shared this folder is still adding its files to the share. The user's other
+	 * devices have the same files on disk: they wait for it rather than add copies of their own.
+	 */
+	seeding?: true;
 }
 
 function parseKeys(v: unknown): Record<string, string> | undefined {
@@ -23,7 +28,7 @@ function parseKeys(v: unknown): Record<string, string> | undefined {
 }
 
 function encode(m: Omit<Mount, "spaceId">): string {
-	return JSON.stringify({ path: m.path, ...(m.host ? { host: m.host } : {}), ...(m.keys ? { keys: m.keys } : {}) });
+	return JSON.stringify({ path: m.path, ...(m.host ? { host: m.host } : {}), ...(m.keys ? { keys: m.keys } : {}), ...(m.seeding ? { seeding: true } : {}) });
 }
 
 export class Mounts {
@@ -41,9 +46,10 @@ export class Mounts {
 		const raw: Mount[] = [];
 		this.map.forEach((v, spaceId) => {
 			try {
-				const { path, host, keys } = JSON.parse(v) as { path: string; host?: string; keys?: unknown };
+				const { path, host, keys, seeding } = JSON.parse(v) as { path: string; host?: string; keys?: unknown; seeding?: unknown };
 				const k = parseKeys(keys);
-				if (typeof path === "string" && !pathProblem(path)) raw.push({ spaceId, path, ...(typeof host === "string" && host ? { host } : {}), ...(k ? { keys: k } : {}) });
+				if (typeof path === "string" && !pathProblem(path))
+					raw.push({ spaceId, path, ...(typeof host === "string" && host ? { host } : {}), ...(k ? { keys: k } : {}), ...(seeding === true ? { seeding: true as const } : {}) });
 			} catch {
 				/* ignore malformed */
 			}
@@ -59,14 +65,25 @@ export class Mounts {
 		return this.all().find((m) => m.spaceId === spaceId);
 	}
 
-	/** Mount (or move) a share at `path`. Throws if that isn't an allowed place (see mountPathProblem). */
-	set(spaceId: string, path: string, origin?: unknown, host?: string): void {
+	/**
+	 * Mount (or move) a share at `path`. Throws if that isn't an allowed place (see mountPathProblem).
+	 * `seeding` marks a folder just shared from this device (see Mount.seeding).
+	 */
+	set(spaceId: string, path: string, origin?: unknown, host?: string, seeding?: boolean): void {
 		const problem = mountPathProblem(path, this.all(), spaceId);
 		if (problem) throw new Error(problem);
 		const cur = this.get(spaceId);
 		const h = host ?? cur?.host;
-		if (cur?.path === path && cur?.host === h) return;
-		this.ydoc.transact(() => this.map.set(spaceId, encode({ path, host: h, keys: cur?.keys })), origin);
+		const s = seeding || cur?.seeding ? (true as const) : undefined;
+		if (cur?.path === path && cur?.host === h && cur?.seeding === s) return;
+		this.ydoc.transact(() => this.map.set(spaceId, encode({ path, host: h, keys: cur?.keys, seeding: s })), origin);
+	}
+
+	/** The device that shared the folder has added its files to the share (see Mount.seeding). */
+	seeded(spaceId: string, origin?: unknown): void {
+		const cur = this.get(spaceId);
+		if (!cur?.seeding) return;
+		this.ydoc.transact(() => this.map.set(spaceId, encode({ ...cur, seeding: undefined })), origin);
 	}
 
 	/** Add key fingerprints (epoch → fp) to a mounted share's entry (see Mount.keys). */
