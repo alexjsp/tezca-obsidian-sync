@@ -10,8 +10,10 @@ roles, assigns sequence numbers, and stores and relays bytes. It never holds a d
 It can see: user public keys, space and doc IDs, sizes, timing, and who wrote what.
 It cannot see: paths, file names, content, cursors, or space names.
 
-(Known M1 limitation: a malicious host could lie about space membership lists. Signed membership
-logs are planned for M3.)
+A malicious host can't get clients to encrypt under a space key of its choosing: clients encrypt
+only with keys committed by an identity they trust (see "Key commitments"). Membership and member
+profiles aren't signed, though, so a host can still misreport who is in a space. Signed membership
+is future work.
 
 ## Encodings
 
@@ -24,7 +26,13 @@ logs are planned for M3.)
     `crypto_sign_seed_keypair`
   - `box_seed = BLAKE2b-256(key = seed, msg = "tezca/v1/identity/box")` →
     `crypto_box_seed_keypair`
-  - The recovery phrase is the BIP-39 English mnemonic of `seed` (24 words).
+  - The **recovery key** is `seed` written as `TZCA-` followed by the RFC 4648 Base32 (`A–Z`,
+    `2–7`, no padding) of `seed ‖ checksum`, where `checksum` is the first 2 bytes of
+    `BLAKE2b-256(key = "tezca-recovery-key", msg = seed)`: 34 bytes → 55 characters, written in
+    11 dash-separated groups of five (`TZCA-XXXXX-XXXXX-…`). Parsing ignores case, dashes, spaces
+    and a missing `TZCA-` prefix, and reads `0`/`1`/`8` as `O`/`I`/`B`; a wrong checksum is
+    rejected. Restoring also accepts the 24-word BIP-39 English mnemonic of `seed` that older
+    versions showed.
 
 ### sigInput
 
