@@ -2,6 +2,7 @@
 // device (and from settings), so people don't appear as a device name or a key.
 import { App, ColorComponent, Modal, Notice, Setting } from "obsidian";
 import { pickImage, renderAvatar, toAvatar } from "./avatar";
+import { textColorOn } from "./contrast";
 
 export interface Profile {
 	name: string;
@@ -140,6 +141,7 @@ export class ProfileModal extends Modal {
 		const chip = this.previewEl.parentElement!.querySelector(".tezca-profile-preview-line span") as HTMLElement;
 		chip.setText(this.name.trim() || "Your name");
 		chip.style.backgroundColor = this.color;
+		chip.style.color = textColorOn(this.color);
 		for (const s of Array.from(this.swatchesEl.children) as HTMLElement[]) {
 			const on = s.dataset.color === this.color;
 			s.toggleClass("is-active", on);

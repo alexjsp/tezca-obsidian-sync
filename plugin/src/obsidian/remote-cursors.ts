@@ -6,6 +6,7 @@ import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, typ
 import * as Y from "yjs";
 import { ySyncFacet } from "y-codemirror.next";
 import { safeColor, safeName } from "../core/presence";
+import { textColorOn } from "./contrast";
 
 /** Someone's presence as sent in awareness: name, colour and their key (to look up a picture). */
 export interface CursorUser {
@@ -38,6 +39,7 @@ class CaretWidget extends WidgetType {
 		badge.className = "tezca-caret-badge";
 		badge.style.backgroundColor = this.color;
 		badge.style.borderColor = this.color;
+		badge.style.color = textColorOn(this.color);
 		if (this.avatar) {
 			const img = document.createElement("img");
 			img.src = this.avatar;
@@ -47,6 +49,7 @@ class CaretWidget extends WidgetType {
 		const label = document.createElement("span");
 		label.className = "tezca-caret-name";
 		label.style.backgroundColor = this.color;
+		label.style.color = textColorOn(this.color);
 		label.textContent = this.name;
 		caret.append(badge, label, "⁠");
 		return caret;

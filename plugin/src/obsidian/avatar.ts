@@ -3,6 +3,7 @@
 /** Pixel size of the stored picture (shown at up to ~24px, so 2x is plenty). */
 const SIZE = 64;
 import { MAX_AVATAR_CHARS, safeAvatar, safeColor } from "../core/presence";
+import { textColorOn } from "./contrast";
 
 /** Ask the user for an image file (works with the phone's photo picker too). */
 export function pickImage(doc: Document = document): Promise<File | null> {
@@ -54,7 +55,9 @@ export function renderAvatar(el: HTMLElement, p: { name: string; color: string; 
 	el.empty();
 	delete el.dataset.initial;
 	el.addClass("tezca-avatar");
-	el.style.backgroundColor = safeColor(p.color, "#868e96");
+	const bg = safeColor(p.color, "#868e96");
+	el.style.backgroundColor = bg;
+	el.style.color = textColorOn(bg);
 	// The initial is drawn by CSS (data-initial), so it isn't part of the surrounding text.
 	const avatar = safeAvatar(p.avatar);
 	if (avatar) el.createEl("img", { attr: { src: avatar, alt: "" } });
