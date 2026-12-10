@@ -36,8 +36,8 @@ export class BlobClient {
 		return this.http({ method, url: this.host + path, headers, body });
 	}
 
-	/** Encrypt and upload `plain` (idempotent). */
-	async upload(keys: BlobKeys, plain: Uint8Array, now = Date.now()): Promise<BlobRef> {
+	/** Encrypt and upload `plain` (idempotent). `hash` is its `bytesFingerprint`, if already known. */
+	async upload(keys: BlobKeys, plain: Uint8Array, hash = bytesFingerprint(plain), now = Date.now()): Promise<BlobRef> {
 		const epoch = keys.currentEpoch();
 		const key = keys.keyFor(epoch);
 		const id = blobId(key, plain);
@@ -47,7 +47,7 @@ export class BlobClient {
 			const res = await this.send("PUT", path, sealBlob(key, keys.spaceId, id, epoch, plain));
 			if (res.status !== 200 && res.status !== 201) throw new HttpError(res.status, errorText(res.json, res.text, res.status));
 		}
-		return { id, epoch, size: plain.length, hash: bytesFingerprint(plain), mtime: now };
+		return { id, epoch, size: plain.length, hash, mtime: now };
 	}
 
 	/** Download and decrypt a blob. Throws HttpError(404) if the host doesn't have it (yet). */

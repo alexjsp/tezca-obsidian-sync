@@ -57,20 +57,28 @@ export function sleep(ms: number): Promise<void> {
 	return new Promise((r) => setTimeout(r, ms));
 }
 
-/** Limits how many async tasks run at once. */
+/**
+ * Limits how much async work runs at once: tasks take `weight` of `max` slots (a task weighing
+ * `max` runs alone). Tasks start in the order they arrive, so a heavy one isn't starved.
+ */
 export class Semaphore {
-	private waiting: (() => void)[] = [];
+	private waiting: { weight: number; go: () => void }[] = [];
 	private active = 0;
 	constructor(private readonly max: number) {}
 
-	async run<T>(fn: () => Promise<T>): Promise<T> {
-		if (this.active >= this.max) await new Promise<void>((r) => this.waiting.push(r));
-		this.active++;
+	async run<T>(fn: () => Promise<T>, weight = 1): Promise<T> {
+		const w = Math.min(Math.max(1, weight), this.max);
+		if (this.waiting.length || this.active + w > this.max) await new Promise<void>((go) => this.waiting.push({ weight: w, go }));
+		else this.active += w;
 		try {
 			return await fn();
 		} finally {
-			this.active--;
-			this.waiting.shift()?.();
+			this.active -= w;
+			while (this.waiting.length && this.active + this.waiting[0].weight <= this.max) {
+				const next = this.waiting.shift()!;
+				this.active += next.weight;
+				next.go();
+			}
 		}
 	}
 }

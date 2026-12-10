@@ -55,6 +55,8 @@ export interface MirrorOptions {
 /** Default blob size cap when the host doesn't say. */
 export const DEFAULT_MAX_BLOB_BYTES = 100 * 1024 * 1024;
 const BLOB_CONCURRENCY = 4;
+/** Files over this size transfer one at a time (see `transfer`). */
+const LARGE_BLOB_BYTES = 8 * 1024 * 1024;
 /** How many docs the startup reconcile fetches from the server ahead of the step that needs them. */
 const PREFETCH_AHEAD = 24;
 /** Downloaded blobs waiting to be written are kept up to this many bytes (oldest evicted first). */
@@ -2006,7 +2008,7 @@ export class DiskMirror {
 		const ref = this.uploaded.get(dh);
 		if (!ref) {
 			this.unsyncedBlob.set(e.id, dh);
-			return this.startUpload(e.id, D, dh);
+			return this.startUpload(e.id, this.toVault(e.path), D, dh);
 		}
 		this.index.setBlob(e.id, ref, LOCAL_ORIGIN);
 		this.setBlobBaseline(e.id, e.path, dh);
@@ -2014,8 +2016,12 @@ export class DiskMirror {
 		this.unsyncedBlob.delete(e.id);
 	}
 
-	/** Run a transfer once per key; every entry waiting on it is re-verified when it ends. */
-	private transfer<T>(key: string, entryId: string, run: () => Promise<T>, done: (v: T) => void): void {
+	/**
+	 * Run a transfer once per key; every entry waiting on it is re-verified when it ends. A large
+	 * file transfers on its own: encrypting it grows the crypto heap to its size for good, and a few
+	 * at once could take hundreds of MB (a lot on a phone).
+	 */
+	private transfer<T>(key: string, entryId: string, size: number, run: () => Promise<T>, done: (v: T) => void): void {
 		const waiting = this.inflight.get(key);
 		if (waiting) {
 			waiting.add(entryId);
@@ -2024,7 +2030,7 @@ export class DiskMirror {
 		const ids = new Set([entryId]);
 		this.inflight.set(key, ids);
 		void this.transferSlots
-			.run(run)
+			.run(run, size > LARGE_BLOB_BYTES ? BLOB_CONCURRENCY : 1)
 			.then((v) => {
 				done(v);
 				for (const id of ids) this.touch(id);
@@ -2058,7 +2064,7 @@ export class DiskMirror {
 
 	private startDownload(entryId: string, ref: BlobRef): void {
 		if (this.downloaded.has(ref.id) || !this.opts.blobs) return;
-		this.transfer(`d:${ref.id}`, entryId, () => this.opts.blobs!.download(this.space, ref), (bytes) => this.cacheDownload(ref.id, bytes));
+		this.transfer(`d:${ref.id}`, entryId, ref.size, () => this.opts.blobs!.download(this.space, ref), (bytes) => this.cacheDownload(ref.id, bytes));
 	}
 
 	/** Keep downloads until written; bounded so a big first sync doesn't hold everything in memory. */
@@ -2072,9 +2078,17 @@ export class DiskMirror {
 		}
 	}
 
-	private startUpload(entryId: string, D: Uint8Array, dh: string): void {
+	private startUpload(entryId: string, vp: string, D: Uint8Array, dh: string): void {
 		if (this.uploaded.has(dh) || !this.opts.blobs) return;
-		this.transfer(`u:${dh}`, entryId, () => this.opts.blobs!.upload(this.space, D), (ref) => this.uploaded.set(dh, ref));
+		const blobs = this.opts.blobs;
+		// A large file isn't held in memory while it waits its turn: it's read again when it goes.
+		const held: Uint8Array | null = D.length > LARGE_BLOB_BYTES ? null : D;
+		const run = async () => {
+			const bytes = held ?? (await this.vault.readBinary(vp));
+			if (held === null && (!bytes || bytesFingerprint(bytes) !== dh)) throw new Error(`${vp} changed before it was uploaded`);
+			return blobs.upload(this.space, bytes!, dh);
+		};
+		this.transfer(`u:${dh}`, entryId, D.length, run, (ref) => this.uploaded.set(dh, ref));
 	}
 
 	private scheduleRetry(id: string): void {

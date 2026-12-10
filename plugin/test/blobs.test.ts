@@ -53,6 +53,22 @@ describe("blob sync", () => {
 		expect(entryFor(b, "img/photo.png")?.kind).toBe("blob");
 	});
 
+	it("syncs large attachments alongside small ones", async () => {
+		const large = [big(9 * 1024 * 1024, 1), big(9 * 1024 * 1024, 2)];
+		const small = [big(3000, 3), big(4000, 4), big(5000, 5)];
+		const seed: Record<string, Uint8Array> = {};
+		large.forEach((b, i) => (seed[`large${i}.bin`] = b));
+		small.forEach((b, i) => (seed[`small${i}.png`] = b));
+		const { host, id, spaceId } = await setupHost();
+		host.maxBlobBytes = 32 * 1024 * 1024;
+		const va = new MemoryVault();
+		for (const [p, c] of Object.entries(seed)) va.files.set(p, c);
+		clients.push(await startClient(host, id, spaceId, "A", va));
+		const b = await startClient(host, id, spaceId, "B", new MemoryVault());
+		clients.push(b);
+		for (const [p, data] of Object.entries(seed)) await eventually(async () => (await bin(b.vault, p)) === bytesFingerprint(data), 20_000, p);
+	});
+
 	it("propagates edits, keeps earlier versions, renames and deletes", async () => {
 		const { a, b } = await pair({ "a.pdf": bytes(1, 2, 3) });
 		await converged(a, b);
