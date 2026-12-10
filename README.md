@@ -7,7 +7,7 @@ Tezca keeps your Obsidian vault in sync across your devices as you type, and let
 - **Everything syncs:** notes, images, PDFs and any other files, plus (if you want) Obsidian's settings, themes, hotkeys and plugins.
 - **Live Canvas:** cards and connections added or moved on different devices merge, rather than one copy of the board replacing the other.
 - **Shared folders:** share any folder with family, friends or colleagues. They can edit with you live, as owners, editors or viewers, even if they don't run a server of their own. You can also join folders shared from other people's Tezca servers.
-- **Recommended plugins:** a shared folder can recommend the community plugins its notes need (Dataview, Tasks…), and Tezca offers to install them for people who join.
+- **Recommended plugins:** a shared folder can recommend the community plugins its notes need (Dataview, Tasks…), and people who join see the list. If they allow it, Tezca installs them too ([more](#plugins-and-settings-sync)).
 - **More than one vault:** connect other Obsidian vaults as separate synced vaults, all with the same identity.
 - **History you can trust:** restore any note to any point in the last 30 days, bring back deleted files, and get a local safety copy whenever sync would remove a lot of a file. If a lot of files changed or went missing while Tezca wasn't running, sync pauses and asks before passing that on to your other devices.
 - **Yours:** one small Docker container on your own hardware. Nothing else to run.
@@ -87,6 +87,13 @@ Right-click a folder and choose **Share folder…**, then create an invite link 
 - **Recovery key:** without it, a server backup can't be decrypted. Keep it safe, and away from the server.
 - **If something goes wrong:** open a note's **Version history** (right-click the file) to restore any point in the last 30 days, or run **Tezca Sync: Show recently deleted files** from the command palette. Before sync overwrites or removes a lot of a file, Tezca also keeps a copy in the hidden `.tezca-backup` folder of your vault for 30 days.
 
+## Plugins and settings sync
+
+Two features can put community plugins on your device. Plugins run code with full access to your vault, so both are off until you turn them on in Tezca's settings:
+
+- **Allow shared folders to install recommended plugins** (under **Shared folders**). Off, people who join a shared folder see the plugins it recommends, each with a link to its page in Obsidian's community plugin list, and install the ones they want themselves. On, Tezca can install and turn them on for you when you choose **Install and enable**, using Obsidian's own installer and only plugins from Obsidian's community plugin list. If community plugins are turned off in that vault (Restricted mode), Tezca asks each time before turning them on.
+- **Community plugin code** (under **Settings sync**). Off, settings sync never copies plugins themselves, only (if you turn those on) which plugins are on and their settings. On, the code of plugins you install on one of your devices is copied to your other devices that have it on, and Obsidian runs it there. Turning it on asks first, because it runs code that came from your other devices.
+
 ## Limitations
 
 - **Hidden files don't sync.** Files and folders whose names start with a dot are left alone. The one exception is Obsidian's settings folder (`.obsidian`), and only the parts you turn on under **Settings sync**, in your own vault (not in shared folders).
@@ -98,7 +105,7 @@ Right-click a folder and choose **Share folder…**, then create an invite link 
 
 ## Network use
 
-The plugin only talks to the Tezca servers you connect to: your own, and any whose invites you accept. The one exception is a shared folder's recommended plugins: when Tezca offers them, it reads Obsidian's community plugin list from GitHub (`raw.githubusercontent.com`), and if you choose to install one, it reads that plugin's manifest from its GitHub repository and Obsidian's own installer downloads it. There's no telemetry or analytics, in the plugin or the server.
+The plugin only talks to the Tezca servers you connect to: your own, and any whose invites you accept. The one exception is a shared folder's [recommended plugins](#plugins-and-settings-sync): when Tezca lists them, it reads Obsidian's community plugin list from GitHub (`raw.githubusercontent.com`) for their names and authors, and if you've allowed Tezca to install them and choose to, it reads each plugin's manifest from its GitHub repository and Obsidian's own installer downloads it. Plugin code copied by settings sync goes only through your own server, like the rest of your vault. There's no telemetry or analytics, in the plugin or the server.
 
 ## Recovering without Obsidian
 
