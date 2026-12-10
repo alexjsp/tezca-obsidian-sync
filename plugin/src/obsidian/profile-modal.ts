@@ -11,6 +11,17 @@ export interface Profile {
 }
 
 export const PROFILE_COLORS = ["#e8590c", "#1c7ed6", "#2f9e44", "#ae3ec9", "#f08c00", "#0c8599", "#e03131", "#5c7cfa"];
+/** What each of PROFILE_COLORS is called, for screen readers. */
+const COLOR_NAMES: Record<string, string> = {
+	"#e8590c": "Orange",
+	"#1c7ed6": "Blue",
+	"#2f9e44": "Green",
+	"#ae3ec9": "Purple",
+	"#f08c00": "Amber",
+	"#0c8599": "Teal",
+	"#e03131": "Red",
+	"#5c7cfa": "Indigo",
+};
 
 export class ProfileModal extends Modal {
 	private name: string;
@@ -62,7 +73,7 @@ export class ProfileModal extends Modal {
 		this.swatchesEl = colour.controlEl.createDiv({ cls: "tezca-swatches" });
 		let picker: ColorComponent | null = null;
 		for (const c of PROFILE_COLORS) {
-			const b = this.swatchesEl.createEl("button", { cls: "tezca-swatch", attr: { "aria-label": `Colour ${c}`, "data-color": c } });
+			const b = this.swatchesEl.createEl("button", { cls: "tezca-swatch", attr: { "aria-label": COLOR_NAMES[c], "data-color": c } });
 			b.style.backgroundColor = c;
 			b.onclick = () => {
 				this.color = c;
@@ -129,7 +140,11 @@ export class ProfileModal extends Modal {
 		const chip = this.previewEl.parentElement!.querySelector(".tezca-profile-preview-line span") as HTMLElement;
 		chip.setText(this.name.trim() || "Your name");
 		chip.style.backgroundColor = this.color;
-		for (const s of Array.from(this.swatchesEl.children) as HTMLElement[]) s.toggleClass("is-active", s.dataset.color === this.color);
+		for (const s of Array.from(this.swatchesEl.children) as HTMLElement[]) {
+			const on = s.dataset.color === this.color;
+			s.toggleClass("is-active", on);
+			s.setAttr("aria-pressed", String(on));
+		}
 	}
 
 	onClose() {

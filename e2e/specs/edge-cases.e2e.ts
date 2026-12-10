@@ -223,7 +223,7 @@ describe("edge cases", function () {
 		await sleep(2_000);
 		assert.equal(bulk(mac), 24);
 		await phone.command("tezca-sync:force-reconcile");
-		await phone.choose("Force full reconcile?", "Apply");
+		await phone.confirm("Force full reconcile?", "Apply");
 		await waitFor(() => bulk(mac) === 2, { what: "the deletes to reach the mac", detail: () => bulk(mac) });
 		await waitConverged([mac, phone]);
 	});

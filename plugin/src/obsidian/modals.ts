@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Setting, setIcon } from "obsidian";
+import { App, ButtonComponent, Modal, Notice, Setting, setIcon } from "obsidian";
 import qrcode from "qrcode-generator";
 
 /**
@@ -57,10 +57,10 @@ export class LinkModal extends Modal {
 		const { contentEl } = this;
 		this.setTitle(this.title);
 		contentEl.createEl("p", { text: this.description });
-		const qr = contentEl.createDiv({ cls: "tezca-qr" });
+		const qr = contentEl.createDiv({ cls: "tezca-qr", attr: { role: "img", "aria-label": "QR code for the link" } });
 		// qrcode-generator output is a self-contained SVG built from our own link text.
 		qr.innerHTML = qrSvg(this.link);
-		const code = contentEl.createEl("textarea", { cls: "tezca-link", text: this.link });
+		const code = contentEl.createEl("textarea", { cls: "tezca-link", text: this.link, attr: { "aria-label": "Link" } });
 		code.readOnly = true;
 		code.rows = 3;
 		if (this.warning) contentEl.createEl("p", { cls: "tezca-warning", text: this.warning });
@@ -95,7 +95,7 @@ export class RecoveryKeyModal extends Modal {
 		});
 		// Three groups per line; copying always gives the single-line key.
 		const groups = this.key.split("-");
-		const box = contentEl.createDiv({ cls: "tezca-recovery-key", attr: { "aria-label": `Recovery key ${groups.join(", ")}` } });
+		const box = contentEl.createDiv({ cls: "tezca-recovery-key", attr: { role: "group", "aria-label": `Recovery key ${groups.join(", ")}` } });
 		for (let i = 0; i < groups.length; i += 3) box.createDiv({ text: groups.slice(i, i + 3).join("-") + (i + 3 < groups.length ? "-" : "") });
 		const copy = contentEl.createEl("button", { cls: "tezca-copy-phrase" });
 		const icon = copy.createSpan({ cls: "tezca-copy-icon" });
@@ -108,22 +108,17 @@ export class RecoveryKeyModal extends Modal {
 				copy.addClass("is-copied");
 			} else new Notice("Couldn't copy. Select the key and copy it instead.");
 		};
-		let ack = false;
+		let done: ButtonComponent | null = null;
 		new Setting(contentEl)
 			.setName("I have saved my recovery key")
-			.addToggle((t) => t.onChange((v) => (ack = v)));
-		new Setting(contentEl).addButton((b) =>
-			b
-				.setButtonText("Done")
+			.addToggle((t) => t.onChange((v) => done?.setDisabled(!v)));
+		new Setting(contentEl).addButton((b) => {
+			done = b;
+			b.setButtonText("Done")
 				.setCta()
-				.onClick(() => {
-					if (!ack) {
-						new Notice("Please confirm you've saved the key first.");
-						return;
-					}
-					this.close();
-				}),
-		);
+				.setDisabled(true)
+				.onClick(() => this.close());
+		});
 	}
 	onClose() {
 		this.contentEl.empty();
@@ -195,18 +190,23 @@ export class FormModal extends Modal {
 					t.setPlaceholder(f.placeholder ?? "").setValue(f.value ?? "").onChange((v) => (this.values[f.key] = v));
 					t.inputEl.rows = 4;
 				});
-			else s.addText((t) => t.setPlaceholder(f.placeholder ?? "").setValue(f.value ?? "").onChange((v) => (this.values[f.key] = v)));
+			else
+				s.addText((t) => {
+					t.setPlaceholder(f.placeholder ?? "").setValue(f.value ?? "").onChange((v) => (this.values[f.key] = v));
+					// Enter in a single-line field submits the form.
+					t.inputEl.addEventListener("keydown", (e) => {
+						if (e.key !== "Enter" || e.isComposing) return;
+						e.preventDefault();
+						this.submit();
+					});
+				});
 		}
-		new Setting(this.contentEl).addButton((b) =>
-			b
-				.setButtonText(this.submitText)
-				.setCta()
-				.onClick(() => {
-					this.submitted = true;
-					this.close();
-					this.resolve(this.values);
-				}),
-		);
+		new Setting(this.contentEl).addButton((b) => b.setButtonText(this.submitText).setCta().onClick(() => this.submit()));
+	}
+	private submit() {
+		this.submitted = true;
+		this.close();
+		this.resolve(this.values);
 	}
 	onClose() {
 		this.contentEl.empty();
@@ -224,6 +224,40 @@ export function form(
 	return new Promise((r) => new FormModal(app, title, description, fields, submitText, r).open());
 }
 
-export function confirm(app: App, title: string, message: string, ok = "Continue"): Promise<boolean> {
-	return choose(app, title, message, [{ label: ok, value: true, cta: true }]).then((v) => v === true);
+/** A yes/no question: [Cancel] [ok]. `danger` marks the ok button as destructive. */
+export class ConfirmModal extends Modal {
+	private confirmed = false;
+	constructor(
+		app: App,
+		private readonly title: string,
+		private readonly message: string,
+		private readonly ok: string,
+		private readonly danger: boolean,
+		private readonly resolve: (ok: boolean) => void,
+	) {
+		super(app);
+	}
+	onOpen() {
+		this.setTitle(this.title);
+		this.contentEl.createEl("p", { text: this.message });
+		new Setting(this.contentEl)
+			.addButton((b) => b.setButtonText("Cancel").onClick(() => this.close()))
+			.addButton((b) => {
+				b.setButtonText(this.ok).onClick(() => {
+					this.confirmed = true;
+					this.close();
+				});
+				b.buttonEl.addClass("tezca-confirm-ok");
+				if (this.danger) b.setWarning();
+				else b.setCta();
+			});
+	}
+	onClose() {
+		this.contentEl.empty();
+		this.resolve(this.confirmed);
+	}
+}
+
+export function confirm(app: App, title: string, message: string, ok = "Continue", danger = false): Promise<boolean> {
+	return new Promise((r) => new ConfirmModal(app, title, message, ok, danger, r).open());
 }

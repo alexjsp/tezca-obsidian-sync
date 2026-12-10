@@ -45,14 +45,14 @@ describe("setup: recovery key, second vault, disconnect", function () {
 
 	it("restores access on a new device from the recovery key", async function () {
 		await mac.command("tezca-sync:show-recovery-phrase");
-		await mac.choose("Show recovery key?", "Show");
+		await mac.confirm("Show recovery key?", "Show");
 		const m = await mac.modal("Your recovery key");
 		const key = (await m.$(".tezca-recovery-key").getText()).replace(/\s+/g, "");
 		assert.match(key, /^TZCA(-[A-Z2-7]{5}){11}$/);
 		await mac.closeModals();
 
 		await restored.openSettings();
-		await restored.clickButton("Restore");
+		await restored.clickButton("Restore with recovery key");
 		const form = await restored.modal("Restore with your recovery key");
 		await (await form.$("input[type=text]")).setValue(server.url);
 		await (await form.$("textarea")).setValue(key.toLowerCase()); // forgiving about case
@@ -95,7 +95,7 @@ describe("setup: recovery key, second vault, disconnect", function () {
 	it("disconnecting stops syncing and keeps the files", async function () {
 		await restored.openSettings();
 		await restored.clickButton("Disconnect");
-		await restored.choose("Disconnect this vault?", "Disconnect");
+		await restored.confirm("Disconnect this vault?", "Disconnect");
 		await restored.closeSettings();
 		await waitFor(async () => !(await restored.status()).configured, { what: "disconnected" });
 		const text = await restored.exec(() => document.querySelector(".tezca-status")?.textContent);

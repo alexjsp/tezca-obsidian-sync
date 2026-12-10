@@ -13,7 +13,7 @@ export async function pasteSetupLink(d: Device, link: string) {
 /** Accept the "which host is this link for" confirmation every setup link shows first. */
 export async function confirmLinkPrompt(d: Device) {
 	const m = await d.modal(/^(Claim this Tezca host|Connect to your account|Join )/);
-	await d.click((await m.$(".setting-item button")) as unknown as WebdriverIO.Element);
+	await d.click((await m.$("button.tezca-confirm-ok")) as unknown as WebdriverIO.Element);
 	await d.browser.pause(300);
 }
 

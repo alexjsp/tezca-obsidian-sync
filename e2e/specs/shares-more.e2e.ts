@@ -28,7 +28,7 @@ describe("shares: more", function () {
 		await alice.write("Garden/Seeds.md", "- Tomatoes\n");
 		await alice2.waitForFile("Garden/Seeds.md");
 		await alice.contextMenu("Garden", "Share folder…");
-		await alice.choose('Share "Garden"?', "Share folder");
+		await alice.confirm('Share "Garden"?', "Share folder");
 		await alice.modal("Shared folder: Garden");
 		await alice.closeModals();
 		await installPluginFiles(alice, gardenPlugin);

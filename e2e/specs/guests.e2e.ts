@@ -25,7 +25,7 @@ describe("guests and cross-host shares", function () {
 		await alice.write("Alice only.md", "Private.\n");
 		await alice.waitSynced();
 		await alice.contextMenu("Club", "Share folder…");
-		await alice.choose('Share "Club"?', "Share folder");
+		await alice.confirm('Share "Club"?', "Share folder");
 		await alice.modal("Shared folder: Club");
 		await alice.closeModals();
 	});

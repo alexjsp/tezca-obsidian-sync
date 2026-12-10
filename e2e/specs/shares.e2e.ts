@@ -58,7 +58,7 @@ describe("shares: a folder shared between two people", function () {
 		await alice2.waitForFile("Trip/Plan.md");
 
 		await alice.contextMenu("Trip", "Share folder…");
-		await alice.choose('Share "Trip"?', "Share folder");
+		await alice.confirm('Share "Trip"?', "Share folder");
 		await alice.modal("Shared folder: Trip");
 		await alice.closeModals();
 		const link = await inviteLink("Can edit");
@@ -143,7 +143,7 @@ describe("shares: a folder shared between two people", function () {
 		await bob.clickButton("Manage");
 		const m = await bob.modal("Shared folder: Trip");
 		await bob.clickButton("Leave", m);
-		await bob.choose('Leave "Trip"?', "Leave");
+		await bob.confirm('Leave "Trip"?', "Leave");
 		await bob.closeSettings();
 		await waitFor(async () => (await bob.exec(({ plugins }) => plugins.tezcaSync.engine.mounts.all().length)) === 0, { what: "Bob's mount to go" });
 
@@ -167,7 +167,7 @@ describe("shares: a folder shared between two people", function () {
 		const m = await manageTrip();
 		const row = await alice.settingRow("Bob", m);
 		await alice.click((await row.$('[aria-label="Remove from this shared folder"]')) as unknown as WebdriverIO.Element);
-		await alice.choose("Remove Bob?", "Remove");
+		await alice.confirm("Remove Bob?", "Remove");
 		await alice.closeModals();
 		await waitFor(
 			async () => !(await alice.exec(({ plugins }) => plugins.tezcaSync.engine.members(plugins.tezcaSync.engine.mounts.all()[0].spaceId).some((m: { name?: string }) => m.name === "Bob"))),

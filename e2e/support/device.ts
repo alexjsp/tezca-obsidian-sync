@@ -489,7 +489,14 @@ export class Device {
 		await this.noModal("Your recovery key");
 	}
 
-	/** Pick an option in a ChoiceModal (its rows have a "Choose" button, confirms have one CTA). */
+	/** Answer a confirm dialog with its ok button (labelled `ok`). */
+	async confirm(title: string, ok: string) {
+		const m = await this.modal(title);
+		await this.click((await m.$(`button.tezca-confirm-ok=${ok}`)) as unknown as WebdriverIO.Element);
+		await this.noModal(title);
+	}
+
+	/** Pick an option in a ChoiceModal (its rows have a "Choose" button). */
 	async choose(title: string, option: string) {
 		const m = await this.modal(title);
 		const row = await this.settingRow(option, m);
