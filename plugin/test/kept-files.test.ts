@@ -1,9 +1,9 @@
 // Files deleted on another device that this device kept (local-only), and syncing them again.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { NO_CONFIG, type ConfigCategories } from "../src/core/config-sync";
 import type { Identity } from "../src/core/crypto";
 import { SyncEngine } from "../src/core/engine";
-import type { MirrorNotice } from "../src/core/mirror";
+import { DiskMirror, type MirrorNotice } from "../src/core/mirror";
 import { MemoryStore } from "../src/core/store";
 import { MemoryVault } from "../src/core/vault";
 import type { MockHost } from "./mock-host";
@@ -258,5 +258,168 @@ describe("files kept after being deleted on another device", () => {
 		expect(a.vault.files.has(copy)).toBe(false);
 		expect(isLive(b, ".obsidian/app.json")).toBe(true);
 		expect((await b.engine.mirror!.localOnlyFiles()).map((f) => f.path)).toEqual([copy]);
+	});
+});
+
+describe("a kept file whose path gets a newer version from another device", () => {
+	const LIST = ".obsidian/community-plugins.json";
+	const FULL = '["dataview","calendar","templater"]'; // the incident's 30 plugins
+	const FRESH = '["tezca-sync","obsidian42-brat"]'; // what Obsidian rewrote it to after a reset
+
+	const backedUp = (c: Client, p: string) =>
+		[...c.vault.backups].filter(([k]) => k.endsWith("/" + p)).map(([, v]) => (typeof v === "string" ? v : new TextDecoder().decode(v)));
+	const blobOf = (c: Client, p: string) => c.engine.mirror!.index.live().find((e) => e.path === p)?.blob;
+
+	/**
+	 * The incident: A ("iPhone") deletes its settings folder; B ("Mac") had no record of syncing
+	 * them, so it keeps them. Obsidian then writes a fresh plugin list on A while Tezca isn't
+	 * running, and A starts again.
+	 */
+	async function incident() {
+		const { host, id, spaceId } = await setupHost();
+		const files = settingsFolder();
+		const paths = Object.keys(files).sort();
+		const va = new MemoryVault();
+		seed(va, files);
+		const a = await start(host, id, spaceId, "A", va);
+		const b = await start(host, id, spaceId, "B");
+		await eventually(async () => (await Promise.all(paths.map((p) => b.vault.exists(p)))).every(Boolean), 8000, "B has the settings");
+		await converged(a, b);
+		await stop(b);
+		for (const p of paths) await a.vault.remove(p);
+		await eventually(() => paths.every((p) => !isLive(a, p)) && a.engine.currentStatus().unsent === 0, 5000, "A deleted them");
+		await a.engine.idle();
+		await forgetSynced(b, spaceId, ".obsidian/");
+		const b2 = await start(host, id, spaceId, "B", b.vault, b.store);
+		await settled(a, b2);
+		expect((await b2.engine.keptAfterDelete()).sort()).toEqual(paths);
+
+		await stop(a);
+		seed(a.vault, { [LIST]: FRESH }); // written while Tezca isn't running
+		const a2 = await start(host, id, spaceId, "A", a.vault, a.store);
+		await settled(a2, b2);
+		return { host, id, spaceId, files, paths, a: a2, b: b2 };
+	}
+
+	it("brings another device's settings file over one this device kept, keeping this one as a safety copy (the incident)", async () => {
+		const { files, paths, a, b } = await incident();
+		// The cause: A found its own new file at a path deleted (by A) with no record of syncing it,
+		// so it kept it as a file deleted elsewhere. Nothing at that path reached A after that.
+		expect(await a.engine.keptAfterDelete()).toEqual([LIST]);
+		expect(isLive(a, LIST)).toBe(false);
+
+		// B syncs its kept files again: every one of them reaches A, the plugin list too.
+		expect(await b.engine.resumeLocalOnly()).toBe(paths.length);
+		await eventually(async () => (await Promise.all(paths.map(async (p) => (await text(a.vault, p)) === files[p]))).every(Boolean), 8000, "A has B's settings");
+		await settled(a, b);
+		expect(await text(a.vault, LIST)).toBe(FULL);
+		expect(backedUp(a, LIST)).toContain(FRESH);
+		expect(await a.engine.keptAfterDelete()).toEqual([]);
+		expect(await b.engine.keptAfterDelete()).toEqual([]);
+		for (const p of paths) expect(await text(b.vault, p)).toBe(files[p]);
+		for (const c of [a, b]) expect([...c.vault.files.keys()].filter((p) => p.startsWith(".obsidian/")).sort()).toEqual(paths);
+
+		// Nothing loops: the list stays B's, at one version, through a quiet spell.
+		const blob = blobOf(a, LIST);
+		await new Promise((r) => setTimeout(r, 500));
+		await settled(a, b);
+		expect(blobOf(a, LIST)).toEqual(blob);
+		expect(blobOf(b, LIST)).toEqual(blob);
+		expect(await text(a.vault, LIST)).toBe(FULL);
+		expect(await text(b.vault, LIST)).toBe(FULL);
+	});
+
+	it("heals on start: a kept path that got a live entry while this device was closed syncs again", async () => {
+		const { host, id, spaceId, files, paths, a, b } = await incident();
+		// A note kept the same way, with different text on each side.
+		await stop(a);
+		seed(a.vault, { "n.md": "A's note\n" });
+		await a.store.put(`mirror/${spaceId}`, {
+			...(await a.store.get<object>(`mirror/${spaceId}`)),
+			localOnly: [LIST, "n.md"],
+			localOnlyReasons: { [LIST]: "kept-after-delete", "n.md": "kept-after-delete" },
+		});
+		await b.vault.userWrite("n.md", "B's note\n");
+		await eventually(() => isLive(b, "n.md"), 5000, "B's note is synced");
+		expect(await b.engine.resumeLocalOnly()).toBe(paths.length);
+		await eventually(() => paths.every((p) => isLive(b, p) && blobOf(b, p)), 8000, "B's settings are synced");
+		await settled(b);
+
+		const a2 = await start(host, id, spaceId, "A", a.vault, a.store);
+		await eventually(async () => (await text(a2.vault, LIST)) === FULL, 8000, "A has B's plugin list");
+		await settled(a2, b);
+		for (const p of paths) expect(await text(a2.vault, p)).toBe(files[p]);
+		expect(backedUp(a2, LIST)).toContain(FRESH);
+		expect(await a2.engine.keptAfterDelete()).toEqual([]);
+		// The note: B's version is the synced one, A's is kept beside it as a conflict copy.
+		expect(a2.vault.files.get("n.md")).toBe("B's note\n");
+		const copies = [...a2.vault.files].filter(([p]) => p.startsWith("n (conflict A "));
+		expect(copies.map(([, v]) => v)).toEqual(["A's note\n"]);
+		expect(b.vault.files.get("n.md")).toBe("B's note\n");
+	});
+
+	it("doesn't overwrite another device's newer settings file with the kept one when syncing it again", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const va = new MemoryVault();
+		seed(va, { [LIST]: FULL });
+		const a = await start(host, id, spaceId, "A", va);
+		const b = await start(host, id, spaceId, "B");
+		await eventually(() => b.vault.files.has(LIST), 5000, "B has the list");
+		await converged(a, b);
+		await stop(b);
+		await a.vault.remove(LIST);
+		await eventually(() => !isLive(a, LIST) && a.engine.currentStatus().unsent === 0, 5000, "A deleted it");
+		await forgetSynced(b, spaceId, ".obsidian/");
+		const b2 = await start(host, id, spaceId, "B", b.vault, b.store);
+		await settled(a, b2);
+		expect(await b2.engine.keptAfterDelete()).toEqual([LIST]);
+
+		// While B is closed, A writes a new list. B starts, and its kept file is synced again
+		// (from Tezca's settings) before B's startup reconcile has run: B takes A's newer list
+		// rather than pushing its older one over it.
+		await stop(b2);
+		await a.vault.userWrite(LIST, FRESH);
+		await eventually(() => !!blobOf(a, LIST) && a.engine.currentStatus().unsent === 0, 5000, "A's list is synced");
+		let resumed: Promise<number> | undefined;
+		const reconcile = DiskMirror.prototype.initialReconcile;
+		const spy = vi.spyOn(DiskMirror.prototype, "initialReconcile").mockImplementationOnce(function (this: DiskMirror) {
+			expect(this.index.live().some((e) => e.path === LIST)).toBe(true); // B knows A's list
+			resumed = this.resumeLocalOnly();
+			return reconcile.call(this);
+		});
+		const b3 = await start(host, id, spaceId, "B", b2.vault, b2.store);
+		spy.mockRestore();
+		expect(await resumed).toBe(1);
+		await eventually(async () => (await text(b3.vault, LIST)) === FRESH, 5000, "B has A's list");
+		await settled(a, b3);
+		expect(await text(a.vault, LIST)).toBe(FRESH);
+		expect(backedUp(b3, LIST)).toContain(FULL);
+		expect(await b3.engine.keptAfterDelete()).toEqual([]);
+	});
+
+	it("takes a settings file renamed onto a kept path on another device, keeping the kept one as a safety copy", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const OLD = ".obsidian/snippets/old.css";
+		const KEPT = ".obsidian/snippets/kept.css";
+		const va = new MemoryVault();
+		seed(va, { [OLD]: "old{}", [KEPT]: "kept{}" });
+		const a = await start(host, id, spaceId, "A", va);
+		const b = await start(host, id, spaceId, "B");
+		await eventually(() => b.vault.files.has(OLD) && b.vault.files.has(KEPT), 5000, "B has the snippets");
+		await converged(a, b);
+		await stop(b);
+		await a.vault.remove(KEPT);
+		await eventually(() => !isLive(a, KEPT) && a.engine.currentStatus().unsent === 0, 5000, "A deleted it");
+		await forgetSynced(b, spaceId, KEPT);
+		const b2 = await start(host, id, spaceId, "B", b.vault, b.store);
+		await settled(a, b2);
+		expect(await b2.engine.keptAfterDelete()).toEqual([KEPT]);
+
+		await a.vault.rename(OLD, KEPT);
+		await eventually(async () => (await text(b2.vault, KEPT)) === "old{}" && !b2.vault.files.has(OLD), 5000, "the rename reaches B");
+		await settled(a, b2);
+		expect(backedUp(b2, KEPT)).toContain("kept{}");
+		expect([...b2.vault.files.keys()].filter((p) => p.startsWith(".obsidian/")).sort()).toEqual([KEPT]);
+		expect(await b2.engine.keptAfterDelete()).toEqual([]);
 	});
 });

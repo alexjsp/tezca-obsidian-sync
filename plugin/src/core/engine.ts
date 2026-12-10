@@ -662,7 +662,8 @@ export class SyncEngine {
 
 	/**
 	 * Sync files kept after being deleted elsewhere again (`paths`, vault paths; default all of
-	 * them): each is added back as a new file. Returns how many were.
+	 * them): each is added back as a new file, or takes the version another device has at its path by
+	 * now. Returns how many were.
 	 */
 	async resumeLocalOnly(paths?: string[]): Promise<number> {
 		let n = 0;

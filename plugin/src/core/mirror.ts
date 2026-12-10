@@ -250,11 +250,15 @@ export class DiskMirror {
 	 * allows. Never local-only paths, and outside the config folder never hidden or excluded ones.
 	 */
 	inScope(vaultPath: string, kind: "file" | "folder"): boolean {
+		return !this.localOnly.has(vaultPath) && this.syncable(vaultPath, kind);
+	}
+
+	/** Would this vault path be synced if it weren't local-only? (See `inScope`.) */
+	private syncable(vaultPath: string, kind: "file" | "folder"): boolean {
 		const rel = this.toRel(vaultPath);
 		if (rel === null || rel === "") return false;
 		const cfg = this.opts.config;
 		if (cfg && (rel === cfg.dir || rel.startsWith(cfg.dir + "/"))) {
-			if (this.localOnly.has(vaultPath)) return false;
 			if (rel === cfg.dir) return kind === "folder";
 			const inner = rel.slice(cfg.dir.length + 1);
 			if (inner.split("/").some((seg) => seg.startsWith("."))) return false;
@@ -267,7 +271,6 @@ export class DiskMirror {
 		// A share's own files: the whole vault path must be ordinary too (never inside a hidden
 		// folder such as the config folder).
 		if (this.opts.mount && vaultPath.split("/").some((seg) => seg.startsWith("."))) return false;
-		if (this.localOnly.has(vaultPath)) return false;
 		if (this.opts.excluded?.().some((m) => vaultPath === m || vaultPath.startsWith(m + "/"))) return false;
 		if (kind === "file") return fileKind(rel) !== "blob" || this.opts.blobs !== undefined;
 		return true;
@@ -526,6 +529,28 @@ export class DiskMirror {
 		return this.readOnly ? "view-only" : "kept-after-delete";
 	}
 
+	/**
+	 * A live entry from another device now sits at (or was renamed onto) a path this device keeps
+	 * after a delete: it's newer than the delete that made the path local-only, so the path syncs
+	 * again and the usual rules decide between it and the file here (`verifyFile`/`verifyBlob`: a
+	 * settings file takes the other device's version, keeping this one as a local safety copy; a
+	 * note or attachment keeps this one as a conflict copy). Paths not synced from this device at
+	 * the moment (e.g. that kind of settings file is turned off here) stay kept.
+	 */
+	private releaseKept(entries: Iterable<Entry>): void {
+		if (!this.localOnly.size) return;
+		const kept = new Map<string, string>(); // canonical vault path → kept path
+		for (const vp of this.localOnly) if (this.localOnlyReason(vp) === "kept-after-delete") kept.set(canonicalPath(vp), vp);
+		if (!kept.size) return;
+		for (const e of entries) {
+			if (e.kind === "folder") continue;
+			const vp = kept.get(canonicalPath(this.toVault(e.path)));
+			if (vp === undefined || !this.syncable(vp, "file")) continue;
+			log.info(`${vp} was kept here after a delete and now has a newer version from another device: it syncs again`);
+			this.dropLocalOnly(vp);
+		}
+	}
+
 	/** Files kept on this device only that are still there, and why. */
 	async localOnlyFiles(): Promise<LocalOnlyFile[]> {
 		const out: LocalOnlyFile[] = [];
@@ -536,9 +561,10 @@ export class DiskMirror {
 
 	/**
 	 * Sync files that were kept here after being deleted on another device again: each is added
-	 * back exactly as a file just created here would be. `paths` (vault paths) defaults to all of
-	 * them; other local-only files (conflict copies, view-only shares) are never resumed. Files no
-	 * longer on disk are forgotten. Returns how many were added back.
+	 * back exactly as a file just created here would be, unless another device has a version at its
+	 * path by now (see `releaseKept`). `paths` (vault paths) defaults to all of them; other local-only
+	 * files (conflict copies, view-only shares) are never resumed. Files no longer on disk are
+	 * forgotten. Returns how many were added back.
 	 */
 	resumeLocalOnly(paths?: string[]): Promise<number> {
 		return this.enqueue(async () => {
@@ -554,10 +580,18 @@ export class DiskMirror {
 					this.addLocalOnly(vp, "kept-after-delete");
 					continue;
 				}
-				// The user chose to sync it again: it's a new file, not one to weigh against an old
-				// delete (which would keep it local again, or remove it).
 				const rel = this.toRel(vp)!;
 				for (const id of this.baselinesAt(canonicalPath(rel))) if (this.index.get(id)?.deleted) this.dropBaseline(id);
+				const live = this.entryByPath(rel);
+				if (live && live.kind !== "folder") {
+					// Another device has a version here since the delete (newer than this file): it isn't
+					// overwritten with this one. The usual rules decide, as in `releaseKept`.
+					this.touch(live.id);
+					done++;
+					continue;
+				}
+				// The user chose to sync it again: it's a new file, not one to weigh against an old
+				// delete (which would keep it local again, or remove it).
 				await this.importNewFile(vp);
 				done++;
 			}
@@ -875,6 +909,7 @@ export class DiskMirror {
 			return new Map([...all].filter(([, e]) => !unknown(e.path)));
 		};
 		let byPath = resolve();
+		this.releaseKept(byPath.values());
 
 		const diskFiles = new Map<string, string>(); // canonical rel → actual vault path
 		const diskFolders = new Map<string, string>();
@@ -1695,6 +1730,7 @@ export class DiskMirror {
 	private async applyRemoteIndex(): Promise<void> {
 		const renames = this.resolveCollisions();
 		const { byPath } = this.index.resolvePaths();
+		this.releaseKept(byPath.values());
 		const folders = [...byPath.values()]
 			.filter((e) => e.kind === "folder" && this.inScope(this.toVault(e.path), "folder"))
 			.sort((a, b) => a.path.length - b.path.length);
@@ -2100,6 +2136,15 @@ export class DiskMirror {
 			if (this.brakeEngaged) return false;
 			await this.selfRemove(vp);
 			this.dropBaseline(owner.id);
+			return true;
+		}
+		const rel = this.toRel(vp);
+		if (rel !== null && this.isConfigPath(rel)) {
+			// A settings file is known by its path, so a copy beside it is clutter: the one moving here
+			// wins, and the file that was there goes to the local safety copies (selfRemove keeps it).
+			if (this.brakeEngaged) return false;
+			await this.selfRemove(vp);
+			if (ownerId !== undefined) this.dropBaseline(ownerId);
 			return true;
 		}
 		let p = this.conflictCopyPath(vp, 1);
