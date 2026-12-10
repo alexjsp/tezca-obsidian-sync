@@ -362,7 +362,7 @@ export class DocSync {
 		// The space has a newer key we don't trust yet: the host would refuse this. Retried once
 		// that key is trusted, rather than every second meanwhile.
 		if (this.ctx.epochBehind()) return;
-		const merged =unsent.length === 1 ? unsent[0].update : Y.mergeUpdates(unsent.map((p) => p.update));
+		const merged = unsent.length === 1 ? unsent[0].update : Y.mergeUpdates(unsent.map((p) => p.update));
 		const payload = seal(this.ctx.keyFor(epoch), merged, ad.update(this.ctx.spaceId, this.docId, epoch));
 		const sig = sign(this.ctx.identity, sigMsg.update(this.ctx.spaceId, this.docId, epoch, payload));
 		const ref = this.ctx.allocRef(this);
