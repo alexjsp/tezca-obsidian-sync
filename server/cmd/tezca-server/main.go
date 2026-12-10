@@ -29,6 +29,9 @@ import (
 	"tezca/server/internal/ws"
 )
 
+// version is the release this binary was built from, set with -ldflags "-X main.version=…".
+var version = "dev"
+
 func env(k, def string) string {
 	if v := os.Getenv(k); v != "" {
 		return v
@@ -203,7 +206,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	log.Info("tezca-server listening", "addr", ln.Addr().String(), "data", dataDir, "blobs", blobLoc, "server_id", serverID)
+	log.Info("tezca-server listening", "version", version, "addr", ln.Addr().String(), "data", dataDir, "blobs", blobLoc, "server_id", serverID)
 	for _, w := range startupWarnings(listen, publicURL, os.Getenv("TEZCA_CLAIM_CODE"), claimed) {
 		log.Warn(w)
 		fmt.Fprintf(os.Stderr, "\n%s\n  WARNING: %s\n%s\n\n", strings.Repeat("!", 72), w, strings.Repeat("!", 72))
