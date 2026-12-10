@@ -56,7 +56,7 @@ Tezca isn't in Obsidian's plugin directory yet, so it installs through BRAT:
 2. In BRAT's settings, choose **Add beta plugin** and enter `alexjsp/tezca-obsidian-sync`.
 3. Turn on **Tezca Sync** under **Community plugins**.
 
-This works on iPhone, iPad and Android too.
+This works on iPhone, iPad and Android too. Tezca needs Obsidian 1.15.1 or later.
 
 ### 3. Claim your server
 

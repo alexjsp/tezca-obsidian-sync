@@ -82,6 +82,8 @@ release version: (_release-preflight version) check
   done
   jq --arg v "$v" '.version = $v' plugin/manifest.json > plugin/manifest.json.tmp && mv plugin/manifest.json.tmp plugin/manifest.json
   cp plugin/manifest.json manifest.json # the copy Obsidian's plugin directory reads
+  # versions.json tells Obsidian which release to offer an older app: this one needs the manifest's minAppVersion.
+  jq --arg v "$v" --arg min "$(jq -r .minAppVersion plugin/manifest.json)" '.[$v] = $min' versions.json > versions.json.tmp && mv versions.json.tmp versions.json
   jq --arg v "$v" '.version = $v' plugin/package.json > plugin/package.json.tmp && mv plugin/package.json.tmp plugin/package.json
   pnpm -C plugin build
   pnpm -C plugin build:recover

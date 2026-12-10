@@ -42,7 +42,7 @@ just e2e [filter]  # real Obsidian windows; slow and takes over the screen (see 
 just release 0.3.3
 ```
 
-This runs `just check`, has you read the release notes, bumps the plugin version, builds, commits, pushes and creates the GitHub release (BRAT installs from it). The version goes into `plugin/manifest.json`, which is copied to `manifest.json` at the root: Obsidian's plugin directory reads that copy, and `just check` fails if the two differ. Publishing the release also builds the server image for amd64 and arm64 and pushes it to `ghcr.io/alexjsp/tezca-server` (`.github/workflows/docker.yml`). The first time, make the package public in GitHub (**Packages → tezca-server → Package settings → Change visibility**) so Unraid and Docker can pull it without logging in.
+This runs `just check`, has you read the release notes, bumps the plugin version, builds, commits, pushes and creates the GitHub release (BRAT installs from it). The version goes into `plugin/manifest.json`, which is copied to `manifest.json` at the root: Obsidian's plugin directory reads that copy, and `just check` fails if the two differ. It also adds the version to `versions.json` with the manifest's `minAppVersion`, which is how Obsidian picks an older release for someone whose app is too old for the latest (raise `minAppVersion` in `plugin/manifest.json` and the root copy when a change needs a newer Obsidian). Publishing the release also builds the server image for amd64 and arm64 and pushes it to `ghcr.io/alexjsp/tezca-server` (`.github/workflows/docker.yml`). The first time, make the package public in GitHub (**Packages → tezca-server → Package settings → Change visibility**) so Unraid and Docker can pull it without logging in.
 
 ### Release notes
 
