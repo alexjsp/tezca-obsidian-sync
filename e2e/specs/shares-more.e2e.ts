@@ -117,6 +117,8 @@ describe("shares: more", function () {
 		// As a viewer Bob couldn't publish his name, so he's listed by key.
 		const bobRow = await alice.find(".setting-item", { within: ".modal", text: /View-only members' names aren't shown/ });
 		await (await bobRow.$("select")).selectByAttribute("value", "owner");
+		// Making someone an owner asks first ("Make Member <key> an owner?").
+		await alice.confirm("an owner?", "Make owner");
 		await alice.closeModals();
 		await waitFor(async () => (await role(bob)) === "owner", { what: "Bob to be an owner" });
 		// Now he can write, his name appears.

@@ -2,7 +2,7 @@
 import { App, Modal, Notice, Setting } from "obsidian";
 import { ROLE_NAMES, type SyncEngine } from "../core/engine";
 import { keyFingerprint } from "../core/crypto";
-import type { ShareInviteInfo, ShareRole } from "../core/setup";
+import { hostRoleName, normalizeHost, type ShareInviteInfo, type ShareRole } from "../core/setup";
 import { SpaceRole } from "../proto/tezca/v1/sync_pb";
 import { LinkModal, confirm } from "./modals";
 import type { PluginInstaller } from "./plugin-installer";
@@ -61,11 +61,25 @@ export class ShareModal extends Modal {
 			const s = new Setting(contentEl).setName(label).setDesc(m.name ? `Key ${key}` : `${unnamed} · key ${key}`);
 			renderAvatar(s.nameEl.createSpan({ prepend: true } as never), { name: m.name ?? "?", color: m.color ?? "var(--text-faint)", avatar: m.avatar });
 			if (isOwner && !m.isMe) {
+				const current = ROLE_NAMES[m.role] ?? "editor";
 				s.addDropdown((d) =>
 					d
 						.addOptions({ owner: "Owner", editor: "Editor", viewer: "Viewer" })
-						.setValue(ROLE_NAMES[m.role] ?? "editor")
+						.setValue(current)
 						.onChange(async (v) => {
+							// Editor and viewer changes are instant; making someone an owner hands them a lot.
+							if (v === "owner") {
+								const ok = await confirm(
+									this.app,
+									`Make ${label} an owner?`,
+									"Owners can change roles, remove people (including you) and rotate the folder's key.",
+									"Make owner",
+								);
+								if (!ok) {
+									d.setValue(current);
+									return;
+								}
+							}
 							try {
 								await this.engine.setRole(this.spaceId, m.signPk, v as ShareRole);
 								new Notice(`${label} is now ${withArticle(v)}`);
@@ -108,10 +122,17 @@ export class ShareModal extends Modal {
 				cls: "setting-item-description",
 				text: "Invites are single-use links that expire after 7 days. People without an account here join as guests: only this folder syncs for them.",
 			});
-			new Setting(contentEl)
-				.setName("Create an invite link")
-				.addButton((b) => b.setButtonText("Can edit").setCta().onClick(() => void this.invite("editor")))
-				.addButton((b) => b.setButtonText("View only").onClick(() => void this.invite("viewer")));
+			// The server refuses share invites from guests (people without an account on it).
+			if (this.isGuestOn(sh.host))
+				contentEl.createEl("p", {
+					cls: "tezca-settings-note",
+					text: `Guests can't create invite links. Ask someone with an account on ${serverName(sh.host)} to invite people.`,
+				});
+			else
+				new Setting(contentEl)
+					.setName("Create an invite link")
+					.addButton((b) => b.setButtonText("Can edit").setCta().onClick(() => void this.invite("editor")))
+					.addButton((b) => b.setButtonText("View only").onClick(() => void this.invite("viewer")));
 			const list = contentEl.createDiv();
 			void this.renderInvites(list);
 		}
@@ -167,6 +188,13 @@ export class ShareModal extends Modal {
 			);
 	}
 
+	/** Is this account a guest on the server the shared folder lives on? */
+	private isGuestOn(host: string): boolean {
+		const auth = this.engine.hosts.get(normalizeHost(host))?.conn.authInfo;
+		if (auth) return hostRoleName(auth.role) === "guest";
+		return host === this.engine.primary.host && this.engine.isProfile;
+	}
+
 	private async invite(role: "editor" | "viewer") {
 		try {
 			const link = await this.engine.createInvite(this.spaceId, role);
@@ -206,5 +234,14 @@ export class ShareModal extends Modal {
 					}),
 				);
 		}
+	}
+}
+
+/** A server URL as people read it: "notes.example.com". */
+function serverName(host: string): string {
+	try {
+		return new URL(host).host;
+	} catch {
+		return host;
 	}
 }
