@@ -363,9 +363,11 @@ export async function accountSpaces(conn: HostConnection, identity: Identity, pr
 	return { role, roots, profile, guest };
 }
 
-/** Wait until a connection is online (or fails terminally). */
+/** Wait until a connection is online (or fails terminally, or is stopped). */
 export function waitOnline(conn: HostConnection, timeoutMs = 20_000): Promise<void> {
 	if (conn.status === "online") return Promise.resolve();
+	const stopped = () => new Error("Sync stopped");
+	if (conn.status === "stopped") return Promise.reject(stopped());
 	return new Promise((resolve, reject) => {
 		const timer = setTimeout(() => {
 			off();
@@ -380,6 +382,10 @@ export function waitOnline(conn: HostConnection, timeoutMs = 20_000): Promise<vo
 				clearTimeout(timer);
 				off();
 				reject(new Error(s === "unauthorized" ? "This identity is not registered on the host" : "Plugin/host protocol mismatch: update required"));
+			} else if (s === "stopped") {
+				clearTimeout(timer);
+				off();
+				reject(stopped());
 			}
 		});
 	});

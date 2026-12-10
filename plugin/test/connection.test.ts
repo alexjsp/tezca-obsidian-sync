@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ServerFrameSchema } from "../src/proto/tezca/v1/sync_pb";
 import { HostConnection, type WSLike } from "../src/core/connection";
 import { identityFromSeed, randomBytes } from "../src/core/crypto";
+import { waitOnline } from "../src/core/setup";
 import { eventually } from "./helpers";
 
 /** A socket that opens and then says nothing (or only the login challenge) unless told to. */
@@ -59,6 +60,14 @@ describe("HostConnection sign-in", () => {
 		const c = connect({ checkServerId: () => Promise.reject(new Error("store closed")) });
 		await eventually(() => c.status === "offline", 2000, "gave up");
 		expect(SilentWS.made[0].closed).toBe(true);
+	});
+
+	it("waiting to be online ends when the connection is stopped", async () => {
+		const c = connect();
+		const waiting = waitOnline(c, 60_000);
+		c.stop();
+		await expect(waiting).rejects.toThrow(/stopped/);
+		await expect(waitOnline(c, 60_000)).rejects.toThrow(/stopped/);
 	});
 
 	it("reconnect now starts a new attempt when one is stuck connecting", () => {

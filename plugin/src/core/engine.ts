@@ -206,7 +206,12 @@ export class SyncEngine {
 		p.conn.start();
 		let info = await this.cachedInfo(spaceId);
 		if (!info) {
-			await waitOnline(p.conn, 60_000);
+			try {
+				await waitOnline(p.conn, 60_000);
+			} catch (e) {
+				if (this.stopped) return;
+				throw e;
+			}
 			await this.refreshInfos(p);
 			info = p.infos.get(spaceId) ?? null;
 			if (!info) throw new Error(`Space ${spaceId} not found on host (or access was removed)`);
@@ -477,6 +482,7 @@ export class SyncEngine {
 			this.sharesChanged.emit();
 			this.emitStatus();
 		} catch (e) {
+			if (this.stopped) return; // (e.g. stopped while waiting to be online)
 			log.error(`could not mount share at ${m.path}`, e);
 			this.notices.emit({ kind: "error", message: `Couldn't open the shared folder "${m.path}": ${(e as Error).message}` });
 		} finally {
