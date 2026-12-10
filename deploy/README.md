@@ -11,6 +11,13 @@ sits in front of it. Pick one of the recipes below.
 | `compose.tailscale.yml` | All your devices are on a Tailscale tailnet | Tailscale Serve certs |
 | `compose.cloudflared.yml` | You use Cloudflare and can't (or won't) open ports | Cloudflare edge |
 
+The recipes build the server image from source, so start from a clone of this repository:
+
+```sh
+git clone https://github.com/alexjsp/tezca-obsidian-sync.git
+cd tezca-obsidian-sync/deploy
+```
+
 All commands below run from this `deploy/` directory. Each recipe builds the image from `../server`
 (build context `server/`, Dockerfile `deploy/Dockerfile`). To build it by hand from the repo root:
 
@@ -125,9 +132,17 @@ end-to-end encrypted, but it sees the same metadata the server does.
 - **Attachments in S3:** set `TEZCA_S3_BUCKET`, `TEZCA_S3_ENDPOINT`, `TEZCA_S3_ACCESS_KEY` and
   `TEZCA_S3_SECRET_KEY` (see [`server/README.md`](../server/README.md#configuration)) to keep
   attachments in an existing S3-compatible bucket instead of `/data/blobs`.
-- **Upgrades:** `docker compose pull && docker compose up -d --build`. Migrations run on start.
+- **Upgrades:** `git pull && docker compose up -d --build` (add `-f compose.<recipe>.yml` for the
+  other recipes). That rebuilds the server from the new source; migrations run on start. To also
+  update the Caddy, Tailscale or Cloudflare images, run `docker compose pull --ignore-buildable`
+  before `up`.
 - **Shutdown:** `SIGTERM` closes all sessions (clients reconnect and resync) and exits cleanly.
-- **Removing a user:** an admin can list users with `GET /api/users` and remove one with
-  `DELETE /api/users/{sign_pk}` (see [`docs/protocol.md`](../docs/protocol.md#removing-a-user)).
-  This ends their sessions and removes them from every space.
+- **Removing a user:** admins see everyone with an account under **People** in
+  **Settings → Tezca Sync**, with **Make admin**, **Remove admin** and **Remove**. Removing someone
+  ends all their devices' sessions and takes them out of every vault and shared folder on the
+  server; what's stored stays. Shared folders you own that they were in then get a new key, so they
+  can't read anything written from now on (they keep what they already had); shared folders other
+  people own keep their current key. (The admin API does the same removal, `GET /api/users` and
+  `DELETE /api/users/{sign_pk}`, but changes no keys; see
+  [`docs/protocol.md`](../docs/protocol.md#removing-a-user).)
 - **Environment:** see [`server/README.md`](../server/README.md#configuration).
