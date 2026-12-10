@@ -28,6 +28,14 @@ lint:
   [ -z "$unformatted" ] || { echo "gofmt needed:" >&2; echo "$unformatted" >&2; exit 1; }
   go -C server vet ./...
 
+# Regenerate protobuf code (needs protoc; the Go and TS plugins are pinned)
+gen:
+  ./proto/gen.sh
+
+# Fail if the generated protobuf code is out of date with proto/
+gen-check: gen
+  git diff --exit-code -- server/internal/pb plugin/src/proto
+
 # Everything a change should pass before it lands: typecheck, lint and tests
 check: typecheck lint test
 

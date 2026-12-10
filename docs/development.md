@@ -34,7 +34,7 @@ just sim           # randomized multi-client simulation against the real server
 just e2e [filter]  # real Obsidian windows; slow and takes over the screen (see e2e/README.md)
 ```
 
-`proto/gen.sh` regenerates protobuf code. `pnpm -C plugin vectors` regenerates the signature test vectors.
+`just gen` regenerates protobuf code (needs `protoc`; `protoc-gen-go` is pinned as a Go tool in `server/go.mod` and `protoc-gen-es` in the root `package.json`), and `just gen-check` fails if the checked-in code is stale. `pnpm -C plugin vectors` regenerates the signature test vectors.
 
 ## Releasing
 

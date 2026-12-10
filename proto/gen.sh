@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Regenerate protobuf code for the Go server and the TS plugin.
-# Requires: protoc, protoc-gen-go (go install google.golang.org/protobuf/cmd/protoc-gen-go@latest),
-# and plugin deps installed (pnpm install) for protoc-gen-es.
+# Regenerate protobuf code for the Go server and the TS plugin (`just gen`).
+# Requires protoc and workspace deps installed (pnpm install). protoc-gen-go is pinned as a
+# tool in server/go.mod and protoc-gen-es in the root package.json, so neither needs installing.
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$(cd .. && pwd)
+# `go tool -n` builds the pinned plugin if needed and prints its path, which protoc can exec.
+PROTOC_GEN_GO=$(go -C "$ROOT/server" tool -n protoc-gen-go)
 mkdir -p "$ROOT/server/internal/pb" "$ROOT/plugin/src/proto"
 protoc -I . \
+  --plugin=protoc-gen-go="$PROTOC_GEN_GO" \
   --go_out="$ROOT/server/internal/pb" --go_opt=paths=source_relative \
   tezca/v1/sync.proto
 # source_relative puts it under tezca/v1; flatten into internal/pb
