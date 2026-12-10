@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Release notes, written from commit subjects and kept in CHANGELOG.md (docs/development.md, "Releasing").
+#
+#   scripts/release-notes generate <version> [--from REF] [--to REF] [--date YYYY-MM-DD]
+#       Print a CHANGELOG section for the commits after --from (default: the latest tag up to --to, or before
+#       it when --to is a tag) up to --to (default: HEAD). Changes nothing.
+#   scripts/release-notes draft <version>
+#       Add that section for HEAD to the top of CHANGELOG.md, unless the version already has one (a stopped
+#       release keeps its edited notes there for the next try).
+#   scripts/release-notes edit
+#       Open CHANGELOG.md to edit and wait until it's closed: in a Hammock editor pane beside this one, or
+#       in $VISUAL or $EDITOR.
+#   scripts/release-notes show <version>
+#       Print the version's notes from CHANGELOG.md without their heading, as the GitHub Release shows them.
+#
+# Commit subjects are the notes, so they're written for the people using Tezca. A commit makes a note when it
+# changes what ships: the plugin (plugin/src, plugin/styles.css, plugin/manifest.json, the recovery script) or
+# the server image (server/ but its tests and go.mod, and deploy/Dockerfile). Docs, tests, e2e, the simulator,
+# the deploy recipes and tooling make none, and neither do "Release x.y.z", "Tests: …" and "E2E: …" commits.
+# A "Release-note:" trailer in the commit message overrides the subject: "Release-note: none" for a change
+# nobody will notice (a refactor), or the note's own text when the subject doesn't read well as one. A commit
+# that only changes the server, or whose subject starts "Server:", goes under Server; everything else under
+# Plugin. When any server change is in, the notes start by saying the server needs updating too.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CHANGELOG="$ROOT/CHANGELOG.md"
+REPO_URL="https://github.com/alexjsp/tezca-obsidian-sync"
+
+die() { echo "release-notes: $*" >&2; exit 1; }
+
+ships_plugin() {
+	case "$1" in
+	plugin/src/* | plugin/styles.css | plugin/manifest.json | plugin/scripts/tezca-recover.ts) return 0 ;;
+	esac
+	return 1
+}
+
+ships_server() {
+	case "$1" in
+	*_test.go | server/internal/e2e/* | server/go.mod | server/go.sum | *.md) return 1 ;;
+	server/* | deploy/Dockerfile) return 0 ;;
+	esac
+	return 1
+}
+
+# One commit subject as a note: without a "Server:" or "Plugin:" prefix, capitalised, ending in a full stop.
+as_note() {
+	local s="$1"
+	s="${s#Server: }"
+	s="${s#Plugin: }"
+	s="$(printf '%s' "${s:0:1}" | tr '[:lower:]' '[:upper:]')${s:1}"
+	case "$s" in *[.!?]) ;; *) s="$s." ;; esac
+	printf -- '- %s\n' "$s"
+}
+
+generate() {
+	local version="" from="" to="HEAD" date
+	date="$(date +%F)"
+	while [ $# -gt 0 ]; do
+		case "$1" in
+		--from) from="$2"; shift 2 ;;
+		--to) to="$2"; shift 2 ;;
+		--date) date="$2"; shift 2 ;;
+		-*) die "unknown option $1" ;;
+		*) [ -z "$version" ] || die "one version only"; version="$1"; shift ;;
+		esac
+	done
+	[ -n "$version" ] || die "usage: scripts/release-notes generate <version> [--from REF] [--to REF] [--date YYYY-MM-DD]"
+	if [ -z "$from" ]; then
+		# The latest tag up to --to, or before it when --to names a tag itself (notes for a past release).
+		local base="$to"
+		if git -C "$ROOT" rev-parse -q --verify "refs/tags/$to" >/dev/null; then base="$to^"; fi
+		from="$(git -C "$ROOT" describe --tags --abbrev=0 "$base" 2>/dev/null)" || die "no tag before $to; pass --from"
+	fi
+
+	local plugin_notes="" server_notes="" server_changed=0
+	local sha subject trailer file plugin server
+	while read -r sha; do
+		subject="$(git -C "$ROOT" log -1 --format=%s "$sha")"
+		case "$subject" in
+		"Release "[0-9]* | "Tests: "* | "E2E: "*) continue ;;
+		esac
+		trailer="$(git -C "$ROOT" log -1 --format='%(trailers:key=Release-note,valueonly,separator=%x20)' "$sha")"
+		trailer="${trailer//$'\n'/ }"
+		trailer="${trailer% }"
+		case "$trailer" in
+		none | None) continue ;;
+		?*) subject="$trailer" ;;
+		esac
+		plugin=0
+		server=0
+		while IFS= read -r file; do
+			[ -n "$file" ] || continue
+			if ships_plugin "$file"; then plugin=1; fi
+			if ships_server "$file"; then server=1; fi
+		done < <(git -C "$ROOT" diff-tree --no-commit-id --name-only -r "$sha")
+		[ "$plugin" = 1 ] || [ "$server" = 1 ] || continue
+		[ "$server" = 0 ] || server_changed=1
+		if [ "$plugin" = 0 ] || [[ "$subject" == "Server: "* ]]; then
+			server_notes+="$(as_note "$subject")"$'\n'
+		else
+			plugin_notes+="$(as_note "$subject")"$'\n'
+		fi
+	done < <(git -C "$ROOT" rev-list --reverse --no-merges "$from..$to")
+
+	printf '## %s (%s)\n\n' "$version" "$date"
+	if [ "$server_changed" = 1 ]; then
+		printf '**Server update needed:** this release changes the server too, so update it along with the plugin ([how](%s#updating)).\n\n' "$REPO_URL"
+	fi
+	if [ -n "$plugin_notes" ]; then printf '### Plugin\n\n%s\n' "$plugin_notes"; fi
+	if [ -n "$server_notes" ]; then printf '### Server\n\n%s\n' "$server_notes"; fi
+	if [ -z "$plugin_notes$server_notes" ]; then printf 'Nothing you will notice: tests, docs and tooling.\n\n'; fi
+}
+
+has_section() { [ -f "$CHANGELOG" ] && grep -q "^## $(printf '%s' "$1" | sed 's/\./\\./g') " "$CHANGELOG"; }
+
+draft() {
+	local version="${1:?usage: scripts/release-notes draft <version>}" section tmp
+	if has_section "$version"; then
+		echo "CHANGELOG.md already has notes for $version; keeping them."
+		return
+	fi
+	section="$(generate "$version")"
+	tmp="$(mktemp)"
+	{
+		echo "# Changelog"
+		echo
+		printf '%s\n\n' "$section"
+		[ ! -f "$CHANGELOG" ] || sed '1{/^# Changelog$/d;};' "$CHANGELOG" | sed '/./,$!d'
+	} >"$tmp"
+	mv "$tmp" "$CHANGELOG"
+}
+
+edit() {
+	local pane
+	if [ -n "${HMK_PANE_ID:-}" ] && command -v hmk >/dev/null 2>&1 && pane="$(hmk edit "$CHANGELOG" 2>/dev/null)"; then
+		echo "CHANGELOG.md is open in an editor pane beside this one. Edit the notes at the top, save, and close the pane."
+		while hmk edit --read "$pane" >/dev/null 2>&1; do sleep 1; done
+		return
+	fi
+	"${VISUAL:-${EDITOR:-vi}}" "$CHANGELOG"
+}
+
+show() {
+	local version="${1:?usage: scripts/release-notes show <version>}"
+	has_section "$version" || die "CHANGELOG.md has no notes for $version"
+	awk -v v="$version" '
+		index($0, "## " v " ") == 1 { on = 1; next }
+		on && /^## / { exit }
+		on { print }
+	' "$CHANGELOG" | sed '/./,$!d' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
+}
+
+cmd="${1:-}"
+[ $# -eq 0 ] || shift
+case "$cmd" in
+generate) generate "$@" ;;
+draft) draft "$@" ;;
+edit) edit ;;
+show) show "$@" ;;
+*) die "usage: scripts/release-notes generate|draft|edit|show …" ;;
+esac

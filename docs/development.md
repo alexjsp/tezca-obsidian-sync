@@ -42,7 +42,21 @@ just e2e [filter]  # real Obsidian windows; slow and takes over the screen (see 
 just release 0.3.3
 ```
 
-This runs `just check`, bumps the plugin version, builds, commits, pushes and creates the GitHub release (BRAT installs from it). Publishing the release also builds the server image for amd64 and arm64 and pushes it to `ghcr.io/alexjsp/tezca-server` (`.github/workflows/docker.yml`). The first time, make the package public in GitHub (**Packages → tezca-server → Package settings → Change visibility**) so Unraid and Docker can pull it without logging in.
+This runs `just check`, has you read the release notes, bumps the plugin version, builds, commits, pushes and creates the GitHub release (BRAT installs from it). Publishing the release also builds the server image for amd64 and arm64 and pushes it to `ghcr.io/alexjsp/tezca-server` (`.github/workflows/docker.yml`). The first time, make the package public in GitHub (**Packages → tezca-server → Package settings → Change visibility**) so Unraid and Docker can pull it without logging in.
+
+### Release notes
+
+Commits go straight to `main`, and their subjects are the release notes, so write them for the people using Tezca: what they can do now, or what no longer goes wrong ("A note renamed and then deleted elsewhere stays deleted"). [`scripts/release-notes`](../scripts/release-notes) turns the commits since the last tag into notes:
+
+- **Which commits:** those that change what ships, the plugin (`plugin/src`, `styles.css`, `manifest.json`, the recovery script) or the server image (`server/` but its tests, and `deploy/Dockerfile`). Docs, tests, e2e, the simulator, deploy recipes and tooling make no note, and neither do `Release x.y.z`, `Tests: …` and `E2E: …` commits.
+- **Plugin or Server:** a commit that only changes the server, or whose subject starts `Server:`, goes under **Server**; the rest under **Plugin**. If any server change is in, the notes open with **Server update needed**.
+- **Overriding a subject:** a `Release-note:` trailer in the commit message replaces it: `Release-note: none` for something nobody will notice (a refactor), or the note's own words when the subject doesn't read well as one.
+
+```sh
+just release-notes 0.6.0   # print what the next release's notes would be; changes nothing
+```
+
+`just release` adds that draft to the top of [CHANGELOG.md](../CHANGELOG.md), shows it, and asks whether to publish, edit or stop. **Edit** opens CHANGELOG.md (in a Hammock editor pane when run in Hammock, otherwise `$VISUAL` or `$EDITOR`); tidy the draft there: merge notes about one feature, drop internal ones, reword. **Publish** commits CHANGELOG.md with the release and uses that version's section as the GitHub Release's notes. **Stop** leaves the edited notes in CHANGELOG.md, uncommitted, and the next `just release` of that version picks them up rather than drafting again.
 
 ## Deploying your own build to Unraid
 
