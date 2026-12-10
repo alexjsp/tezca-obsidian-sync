@@ -387,6 +387,30 @@ describe("stopping", () => {
 		store.getDoc = getDoc;
 		await expect(a.engine.space!.acquire("note")).resolves.toBeTruthy();
 	});
+
+	it("a note failing to load while the connection drops leaves no unhandled error", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const store = new MemoryStore();
+		const a = await startClient(host, id, spaceId, "A", new MemoryVault(), store);
+		clients.push(a);
+		const unhandled: unknown[] = [];
+		const onUnhandled = (e: unknown) => unhandled.push(e);
+		process.on("unhandledRejection", onUnhandled);
+		try {
+			const getDoc = store.getDoc.bind(store);
+			let fail!: () => void;
+			store.getDoc = (key) => (key.endsWith("/note") ? new Promise((_, reject) => (fail = () => reject(new Error("read failed")))) : getDoc(key));
+			const loading = a.engine.space!.acquire("note");
+			await eventually(() => fail !== undefined, 2000, "loading the note");
+			a.engine.conn.stop();
+			fail();
+			await expect(loading).rejects.toThrow("read failed");
+			await new Promise((r) => setTimeout(r, 50));
+			expect(unhandled).toEqual([]);
+		} finally {
+			process.off("unhandledRejection", onUnhandled);
+		}
+	});
 });
 
 describe("safety brake", () => {

@@ -152,7 +152,7 @@ export class SpaceSync implements SpaceContext {
 
 	private notifyKeysChanged(): void {
 		this.index?.keysChanged();
-		for (const s of this.slots?.values() ?? []) void s.loading.then((d) => d.keysChanged());
+		for (const s of this.slots?.values() ?? []) this.whenLoaded(s, (d) => d.keysChanged());
 	}
 
 	// ───────────── key trust (key-trust.ts) ─────────────
@@ -470,7 +470,7 @@ export class SpaceSync implements SpaceContext {
 	private retryPushes(): void {
 		if (!this.slots) return;
 		this.index?.retryPush();
-		for (const s of this.slots.values()) void s.loading.then((d) => d.retryPush());
+		for (const s of this.slots.values()) this.whenLoaded(s, (d) => d.retryPush());
 	}
 
 	/** Write commitments for trusted keys that don't have one yet (if we may commit keys here). */
@@ -669,7 +669,7 @@ export class SpaceSync implements SpaceContext {
 		this.spaceSubscribed = true;
 		this.headsOutstanding = 1;
 		this.conn.send({ case: "subscribeSpace", value: { spaceId: this.spaceId } });
-		for (const s of this.slots.values()) void s.loading.then((d) => d.connect());
+		for (const s of this.slots.values()) this.whenLoaded(s, (d) => d.connect());
 	}
 
 	private onOffline() {
@@ -677,7 +677,7 @@ export class SpaceSync implements SpaceContext {
 		this.spaceSubscribed = false;
 		this.headsOutstanding = 0;
 		this.refOwners.clear();
-		for (const s of this.slots.values()) void s.loading.then((d) => d.disconnected());
+		for (const s of this.slots.values()) this.whenLoaded(s, (d) => d.disconnected());
 	}
 
 	async refreshInfo(): Promise<void> {
@@ -728,6 +728,11 @@ export class SpaceSync implements SpaceContext {
 
 	isLoaded(docId: string): boolean {
 		return this.slots.has(docId);
+	}
+
+	/** Run `fn` on a slot's doc once it's loaded. A failed load is its acquirer's to report: skip it. */
+	private whenLoaded(s: DocSlot, fn: (d: DocSync) => void): void {
+		void s.loading.then(fn, () => {});
 	}
 
 	/** Load (from local store) and subscribe a doc. Callers must `release()` when done. */
