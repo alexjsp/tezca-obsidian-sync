@@ -1,6 +1,6 @@
 // Shared-folder management: members and roles, invites, leaving.
 import { App, Modal, Notice, Setting } from "obsidian";
-import type { SyncEngine } from "../core/engine";
+import { ROLE_NAMES, type SyncEngine } from "../core/engine";
 import { keyFingerprint } from "../core/crypto";
 import type { ShareInviteInfo, ShareRole } from "../core/setup";
 import { SpaceRole } from "../proto/tezca/v1/sync_pb";
@@ -9,7 +9,8 @@ import type { PluginInstaller } from "./plugin-installer";
 import { ChooseRecommendedModal, InstallRecommendedModal } from "./recommended-plugins";
 import { renderAvatar } from "./avatar";
 
-const ROLE: Record<number, ShareRole> = { [SpaceRole.OWNER]: "owner", [SpaceRole.EDITOR]: "editor", [SpaceRole.VIEWER]: "viewer" };
+/** "an owner", "an editor", "a viewer". */
+const withArticle = (role: string | null) => (role === "owner" || role === "editor" ? `an ${role}` : "a viewer");
 
 export class ShareModal extends Modal {
 	private off: (() => void) | null = null;
@@ -48,7 +49,7 @@ export class ShareModal extends Modal {
 		contentEl.empty();
 		contentEl.createEl("p", {
 			cls: "setting-item-description",
-			text: `Mounted at "${sh.mount}". You are ${myRole === "owner" ? "an owner" : `a${myRole === "editor" ? "n editor" : " viewer"}`}. Everything in it is end-to-end encrypted; the host can't read it.`,
+			text: `Mounted at "${sh.mount}". You are ${withArticle(myRole)}. Everything in it is end-to-end encrypted; the host can't read it.`,
 		});
 
 		contentEl.createEl("h4", { text: "Members" });
@@ -63,11 +64,11 @@ export class ShareModal extends Modal {
 				s.addDropdown((d) =>
 					d
 						.addOptions({ owner: "Owner", editor: "Editor", viewer: "Viewer" })
-						.setValue(ROLE[m.role] ?? "editor")
+						.setValue(ROLE_NAMES[m.role] ?? "editor")
 						.onChange(async (v) => {
 							try {
 								await this.engine.setRole(this.spaceId, m.signPk, v as ShareRole);
-								new Notice(`${label} is now ${v === "owner" ? "an owner" : `a${v === "editor" ? "n editor" : " viewer"}`}`);
+								new Notice(`${label} is now ${withArticle(v)}`);
 							} catch (e) {
 								new Notice(`Couldn't change the role: ${(e as Error).message}`);
 								void this.render();
@@ -96,7 +97,7 @@ export class ShareModal extends Modal {
 						}),
 				);
 			} else {
-				const role = ROLE[m.role];
+				const role = ROLE_NAMES[m.role];
 				if (role) s.controlEl.createSpan({ cls: `tezca-role tezca-role-${role}`, text: role[0].toUpperCase() + role.slice(1) });
 			}
 		}

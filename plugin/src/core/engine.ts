@@ -74,7 +74,7 @@ export interface ShareMember {
 	isMe: boolean;
 }
 
-const ROLE_NAMES: Record<number, ShareRole> = { [SpaceRole.OWNER]: "owner", [SpaceRole.EDITOR]: "editor", [SpaceRole.VIEWER]: "viewer" };
+export const ROLE_NAMES: Record<number, ShareRole> = { [SpaceRole.OWNER]: "owner", [SpaceRole.EDITOR]: "editor", [SpaceRole.VIEWER]: "viewer" };
 
 /** Everything this device holds for one host. */
 /** The user's own profile, shared by all their devices. */
