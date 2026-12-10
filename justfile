@@ -58,10 +58,9 @@ install-plugin vault: build
   cp plugin/main.js plugin/manifest.json plugin/styles.css {{quote(vault)}}/.obsidian/plugins/tezca-sync/
 
 # Publish a plugin release to GitHub (BRAT installs/updates from these). Usage: just release 0.1.1
-release version: check
+release version: (_release-preflight version) check
   #!/usr/bin/env bash
   set -euo pipefail
-  [ -z "$(git status --porcelain)" ] || { echo "working tree not clean" >&2; exit 1; }
   jq --arg v {{quote(version)}} '.version = $v' plugin/manifest.json > plugin/manifest.json.tmp && mv plugin/manifest.json.tmp plugin/manifest.json
   jq --arg v {{quote(version)}} '.version = $v' plugin/package.json > plugin/package.json.tmp && mv plugin/package.json.tmp plugin/package.json
   pnpm -C plugin build
@@ -70,6 +69,22 @@ release version: check
   git push origin main
   gh release create {{quote(version)}} --target main --title {{quote(version)}} --generate-notes \
     plugin/main.js plugin/manifest.json plugin/styles.css plugin/dist/tezca-recover.mjs
+
+# Refuse a release from the wrong place or one that reuses a version (runs before the checks)
+[private]
+_release-preflight version:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  v={{quote(version)}}
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "version must look like 1.2.3, got '$v'" >&2; exit 1; }
+  [ "$(git branch --show-current)" = main ] || { echo "releases are cut from main" >&2; exit 1; }
+  [ -z "$(git status --porcelain)" ] || { echo "working tree not clean" >&2; exit 1; }
+  git fetch -q origin main
+  [ "$(git rev-list --count main..origin/main)" = 0 ] || { echo "local main is behind origin/main; pull first" >&2; exit 1; }
+  if git rev-parse -q --verify "refs/tags/$v" >/dev/null || [ -n "$(git ls-remote --tags origin "refs/tags/$v")" ]; then
+    echo "tag $v already exists" >&2; exit 1
+  fi
+  if gh release view "$v" >/dev/null 2>&1; then echo "release $v already exists" >&2; exit 1; fi
 
 # Drive real (sandboxed) Obsidian end-to-end; slow, run when a change needs it. `just e2e core` runs specs/*core*
 e2e filter="": build
