@@ -1031,6 +1031,7 @@ export class DiskMirror {
 				// The whole mount folder went away: that unmounts the share here, it doesn't delete
 				// the share's files for everyone.
 				if (this.opts.mount && !(await this.vault.exists(this.opts.mount))) return;
+				if (ev.kind === "file" && (await this.stillHere(ev.path))) return;
 				if (this.readOnly) return this.onReadOnlyChange(ev.path);
 				return this.onLocalDelete(ev.path, ev.kind);
 			case "rename":
@@ -1044,6 +1045,20 @@ export class DiskMirror {
 				}
 				return this.onLocalRename(ev.oldPath, ev.path, ev.kind);
 		}
+	}
+
+	/**
+	 * Is the file a delete event reported still on disk, exactly as last synced? Then nothing was
+	 * deleted (a spurious event, e.g. from a scan that couldn't read it). A different file there
+	 * (e.g. another note renamed onto the path since) doesn't count: the delete still happened.
+	 */
+	private async stillHere(vp: string): Promise<boolean> {
+		if (!(await this.vault.exists(vp))) return false;
+		const rel = this.toRel(vp);
+		const e = rel === null ? undefined : this.entryByPath(rel);
+		const base = e && this.state.baselines[e.id];
+		if (!e || !base || base.path !== e.path) return false;
+		return (await this.diskHash(vp, e.kind).catch(() => null)) === base.hash;
 	}
 
 	private async onLocalWrite(vp: string): Promise<void> {

@@ -80,6 +80,27 @@ describe("a file the vault can't read at startup", () => {
 	});
 });
 
+describe("a local delete event for a file that is still there", () => {
+	it("is not synced as a delete", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const va = new MemoryVault();
+		va.files.set("keep.md", "keep me");
+		const a = await startClient(host, id, spaceId, "A", va);
+		clients.push(a);
+		const b = await startClient(host, id, spaceId, "B", new MemoryVault());
+		clients.push(b);
+		await converged(a, b);
+		// A spurious delete event (e.g. from a config-folder scan that failed to list the file).
+		const listeners = (va as unknown as { listeners: Set<(e: unknown) => void> }).listeners;
+		for (const l of listeners) l({ type: "delete", path: "keep.md", kind: "file" });
+		await a.engine.idle();
+		await new Promise((r) => setTimeout(r, 300));
+		await converged(a, b);
+		expect(b.vault.files.get("keep.md")).toBe("keep me");
+		expect(va.files.get("keep.md")).toBe("keep me");
+	});
+});
+
 describe("failed mirror tasks", () => {
 	it("don't leave unhandled promise rejections", async () => {
 		const unhandled = vi.fn();

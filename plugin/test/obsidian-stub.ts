@@ -12,3 +12,12 @@ export const editorInfoField = StateField.define<{ file: { path: string } | null
 		return v;
 	},
 });
+
+export class TAbstractFile {
+	constructor(public path: string) {}
+}
+export class TFile extends TAbstractFile {}
+export class TFolder extends TAbstractFile {
+	children: TAbstractFile[] = [];
+}
+export const normalizePath = (p: string) => p;

@@ -1,6 +1,7 @@
 // VaultAdapter backed by Obsidian's Vault API.
-import { TFile, TFolder, normalizePath, type App, type EventRef, type TAbstractFile } from "obsidian";
+import { TFile, TFolder, normalizePath, type App, type EventRef, type Stat, type TAbstractFile } from "obsidian";
 import { BACKUP_DIR, backupPath, type VaultAdapter, type VaultEvent, type VaultItem } from "../core/vault";
+import { log } from "../core/util";
 
 export class ObsidianVault implements VaultAdapter {
 	/** Seen state of config-folder files, for turning raw events and scans into create/modify/delete. */
@@ -26,12 +27,18 @@ export class ObsidianVault implements VaultAdapter {
 		return path === dir || path.startsWith(dir + "/");
 	}
 
+	/**
+	 * Everything in the config folder. Throws if a folder that is still there can't be listed: a
+	 * partial list would make its files look deleted (and the deletes would reach every device).
+	 */
 	private async listConfig(dir = this.vault.configDir, out: VaultItem[] = []): Promise<VaultItem[]> {
 		let listed: { files: string[]; folders: string[] };
 		try {
 			listed = await this.adapter.list(dir);
-		} catch {
-			return out;
+		} catch (e) {
+			// Removed since its parent was listed: it is simply gone.
+			if (!(await this.adapter.exists(dir).catch(() => true))) return out;
+			throw e;
 		}
 		for (const f of listed.files) out.push({ path: f, kind: "file" });
 		for (const d of listed.folders) {
@@ -217,10 +224,26 @@ export class ObsidianVault implements VaultAdapter {
 
 	/** Compare config files against what we've seen; emit create/modify/delete for the differences. */
 	private async scanConfig(quiet = false) {
+		let items: VaultItem[];
+		try {
+			items = await this.listConfig();
+		} catch (e) {
+			// Try again next scan; reporting what couldn't be listed as deleted would delete it everywhere.
+			log.warn("couldn't list the config folder", e);
+			return;
+		}
 		const now = new Map<string, number>();
-		for (const item of await this.listConfig()) {
+		for (const item of items) {
 			if (item.kind !== "file") continue;
-			const st = await this.adapter.stat(item.path).catch(() => null);
+			let st: Stat | null;
+			try {
+				st = await this.adapter.stat(item.path);
+			} catch {
+				// Listed but unreadable right now: unchanged as far as we know.
+				const seen = this.configSeen.get(item.path);
+				if (seen !== undefined) now.set(item.path, seen);
+				continue;
+			}
 			if (st?.type === "file") now.set(item.path, st.mtime);
 		}
 		const events: VaultEvent[] = [];
