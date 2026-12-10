@@ -223,12 +223,6 @@ func (s *Store) GetKV(ctx context.Context, k string) (string, error) {
 	return string(v), err
 }
 
-// SetKV upserts a server-table value.
-func (s *Store) SetKV(ctx context.Context, k, v string) error {
-	_, err := s.w.ExecContext(ctx, `INSERT INTO server(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v`, k, []byte(v))
-	return err
-}
-
 // Init makes sure server_id exists and, while unclaimed, that a claim code exists.
 // presetCode (if non-empty) replaces the stored claim code while the server is unclaimed.
 // It returns the server id, whether the server is claimed, and the current claim code.
