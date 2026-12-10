@@ -293,15 +293,11 @@ export class SyncEngine {
 		}
 		if (l.conn.status !== "online") return;
 		await until(space.index.whenSynced());
-		if (!space.isHeadsReady)
-			await until(
-				new Promise<void>((r) => {
-					const off = space.headsLoaded.on(() => {
-						off();
-						r();
-					});
-				}),
-			);
+		if (!space.isHeadsReady) {
+			let off = () => {};
+			await until(new Promise<void>((r) => (off = space.headsLoaded.on(() => r()))));
+			off(); // (also when the deadline won)
+		}
 	}
 
 	private async cachedInfo(spaceId: string): Promise<SpaceInfo | null> {

@@ -780,15 +780,14 @@ export class SpaceSync implements SpaceContext {
 		const doc = await this.acquire(docId);
 		if (this.conn.status !== "online") return doc;
 		if (doc.phase === "live" && doc.isSynced) return doc;
-		await Promise.race([
-			new Promise<void>((r) => {
-				const off = doc.synced.on(() => {
-					off();
-					r();
-				});
-			}),
-			new Promise<void>((r) => setTimeout(r, timeoutMs)),
-		]);
+		let off = () => {};
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		await new Promise<void>((r) => {
+			off = doc.synced.on(() => r());
+			timer = setTimeout(r, timeoutMs);
+		});
+		off();
+		clearTimeout(timer);
 		return doc;
 	}
 
