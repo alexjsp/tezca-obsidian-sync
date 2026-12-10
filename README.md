@@ -5,8 +5,11 @@ Tezca keeps your Obsidian vault in sync across your devices as you type, and let
 - **Live:** changes appear on your other devices as you type, with cursors showing where everyone is.
 - **End-to-end encrypted:** your server only ever stores encrypted data. It never sees your notes, file names or cursors.
 - **Everything syncs:** notes, images, PDFs and any other files, plus (if you want) Obsidian's settings, themes, hotkeys and plugins.
-- **Shared folders:** share any folder with family, friends or colleagues. They can edit with you live, as owners, editors or viewers, even if they don't run a server of their own.
-- **History you can trust:** restore any note to any point in the last 30 days, bring back deleted files, and get a local safety copy whenever sync would remove a lot of a file.
+- **Live Canvas:** cards and connections added or moved on different devices merge, rather than one copy of the board replacing the other.
+- **Shared folders:** share any folder with family, friends or colleagues. They can edit with you live, as owners, editors or viewers, even if they don't run a server of their own. You can also join folders shared from other people's Tezca servers.
+- **Recommended plugins:** a shared folder can recommend the community plugins its notes need (Dataview, Tasks…), and Tezca offers to install them for people who join.
+- **More than one vault:** connect other Obsidian vaults as separate synced vaults, all with the same identity.
+- **History you can trust:** restore any note to any point in the last 30 days, bring back deleted files, and get a local safety copy whenever sync would remove a lot of a file. If a lot of files changed or went missing while Tezca wasn't running, sync pauses and asks before passing that on to your other devices.
 - **Yours:** one small Docker container on your own hardware. Nothing else to run.
 
 ## Getting started
@@ -63,9 +66,22 @@ Right-click a folder and choose **Share folder…**, then create an invite link 
 
 ## Your data
 
-- **Backups:** everything the server keeps is in its `/data` folder (`/mnt/user/appdata/tezca` on Unraid). It's all encrypted, so back it up like any other folder.
+- **Backups:** everything the server keeps is in its `/data` folder (`/mnt/user/appdata/tezca` on Unraid). It's all encrypted, so back it up like any other folder. The database (`tezca.db`) is kept in SQLite's WAL mode, so either stop the container first or copy `tezca.db-wal` and `tezca.db-shm` along with `tezca.db`.
 - **Recovery key:** without it, a server backup can't be decrypted. Keep it safe, and away from the server.
 - **If something goes wrong:** open a note's **Version history** (right-click the file) to restore any point in the last 30 days, or run **Tezca Sync: Show recently deleted files** from the command palette. Before sync overwrites or removes a lot of a file, Tezca also keeps a copy in the hidden `.tezca-backup` folder of your vault for 30 days.
+
+## Limitations
+
+- **Hidden files don't sync.** Files and folders whose names start with a dot are left alone. The one exception is Obsidian's settings folder (`.obsidian`), and only the parts you turn on under **Settings sync**, in your own vault (not in shared folders).
+- **Synced settings apply after a reload.** When settings change on another device, Tezca asks you to reload Obsidian to pick them up.
+- **Canvas:** edits to different cards merge, but if two people type in the same card at the same moment, one of them can lose what they typed.
+- **Other files are whole-file.** Notes and canvases merge edit by edit; images, PDFs and every other file sync as a whole. If two devices change one at once, the last to sync wins and the other version is kept as a conflict copy next to it. Files over the server's size limit (`TEZCA_MAX_BLOB_MB`, 100 MB by default) don't sync.
+- **The server sees metadata.** It can't read your notes, file names or folder names, but it does see who syncs and when, how big things are, and who shares with whom.
+- **Not in Obsidian's plugin directory yet.** For now it installs through BRAT.
+
+## Network use
+
+The plugin only talks to the Tezca servers you connect to: your own, and any whose invites you accept. The one exception is a shared folder's recommended plugins: when Tezca offers them, it reads Obsidian's community plugin list from GitHub (`raw.githubusercontent.com`), and if you choose to install one, it reads that plugin's manifest from its GitHub repository and Obsidian's own installer downloads it. There's no telemetry or analytics, in the plugin or the server.
 
 ## Recovering without Obsidian
 
