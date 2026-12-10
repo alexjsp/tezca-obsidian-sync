@@ -694,6 +694,51 @@ func TestWSGetUpdates(t *testing.T) {
 	m.expectError(30, pb.ErrorCode_ERROR_CODE_FORBIDDEN)
 }
 
+// Each space has its own doc-heads feed: heads reach only that space's subscribers, and a feed
+// is dropped once nobody is subscribed.
+func TestWSSpaceFeeds(t *testing.T) {
+	e := newEnv(t, nil)
+	admin := newIdent()
+	e.claim(admin)
+	a, b := e.dial(admin, "a"), e.dial(admin, "b")
+	s1, s2 := randSpaceID(), randSpaceID()
+	a.createSpace(1, s1)
+	a.createSpace(2, s2)
+	feeds := func() int { _, _, n := e.hub.Stats(); return n }
+
+	for _, s := range []string{s1, s2} {
+		b.send(&pb.ClientFrame{Msg: &pb.ClientFrame_SubscribeSpace{SubscribeSpace: &pb.SubscribeSpace{SpaceId: s}}})
+		if h := b.recv().GetDocHeads(); h == nil || h.SpaceId != s || !h.Full {
+			t.Fatalf("full heads for %s: %v", s, h)
+		}
+	}
+	if n := feeds(); n != 2 {
+		t.Fatalf("feeds = %d", n)
+	}
+	a.push(3, s2, "index", 0, []byte("x"))
+	a.recv() // Ack
+	if h := b.recv().GetDocHeads(); h == nil || h.SpaceId != s2 || h.Full || h.Heads[0].LatestSeq != 1 {
+		t.Fatalf("incremental heads: %v", h)
+	}
+	b.send(&pb.ClientFrame{Msg: &pb.ClientFrame_UnsubscribeSpace{UnsubscribeSpace: &pb.UnsubscribeSpace{SpaceId: s1}}})
+	b.send(&pb.ClientFrame{Msg: &pb.ClientFrame_Ping{Ping: &pb.Ping{T: 1}}})
+	b.recv() // Pong
+	if n := feeds(); n != 1 {
+		t.Fatalf("feeds after unsubscribe = %d", n)
+	}
+	a.push(4, s1, "index", 0, []byte("x")) // nobody's subscribed: no feed left behind
+	a.recv()
+	b.quiet(100 * time.Millisecond)
+	if n := feeds(); n != 1 {
+		t.Fatalf("feeds after an unwatched write = %d", n)
+	}
+	b.c.CloseNow()
+	e.waitConns(1)
+	if n := feeds(); n != 0 {
+		t.Fatalf("feeds after disconnect = %d", n)
+	}
+}
+
 // On shutdown the hub closes every session, and Wait returns once they've all finished, so the
 // store can be closed after it.
 func TestWSShutdownWaitsForSessions(t *testing.T) {

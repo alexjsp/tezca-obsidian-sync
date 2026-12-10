@@ -10,7 +10,11 @@
 //   - Every doc has a mutex. All writes to a doc (persist → Ack → broadcast → DocHeads) and every
 //     Subscribe (snapshot → backlog → SyncDone → register) happen while holding it, so per doc
 //     every subscriber sees seqs strictly ascending with no gaps or duplicates.
-//   - Lock order: doc lock → spaces lock → hub lock. Never the reverse.
+//   - Every space's doc-heads feed has a mutex too. SubscribeSpace (membership → full DocHeads →
+//     register) and each incremental DocHeads happen while holding it, so a slow subscribe only
+//     holds up writers to that space.
+//   - Lock order: doc lock → space feed lock → spacesMu (the feeds map) → hub lock. Never the
+//     reverse.
 package ws
 
 import (
@@ -88,6 +92,14 @@ type docState struct {
 	subs map[*conn]struct{}
 }
 
+// spaceFeed is one space's doc-heads feed. Its lock makes a SubscribeSpace (membership check →
+// full DocHeads → register) atomic with incremental heads and EvictMember for that space only.
+type spaceFeed struct {
+	mu   sync.Mutex
+	refs int // in-flight operations + registered subscribers; guarded by Hub.spacesMu
+	subs map[*conn]struct{}
+}
+
 // Hub owns all live sessions, doc subscriptions and space feeds.
 type Hub struct {
 	cfg Config
@@ -105,8 +117,8 @@ type Hub struct {
 	open    int
 	perIP   map[string]int
 
-	spacesMu sync.Mutex // guards spaces
-	spaces   map[string]map[*conn]struct{}
+	spacesMu sync.Mutex // guards spaces and each feed's refs; held only briefly
+	spaces   map[string]*spaceFeed
 }
 
 // NewHub returns a Hub.
@@ -147,7 +159,7 @@ func NewHub(cfg Config) *Hub {
 		docs:   map[docKey]*docState{},
 		conns:  map[*conn]struct{}{},
 		users:  map[string]map[*conn]struct{}{},
-		spaces: map[string]map[*conn]struct{}{},
+		spaces: map[string]*spaceFeed{},
 		perIP:  map[string]int{},
 	}
 }
@@ -325,18 +337,13 @@ func (h *Hub) EvictMember(space string, signPk []byte) {
 			}
 		})
 	}
-	h.spacesMu.Lock()
-	defer h.spacesMu.Unlock()
-	if set := h.spaces[space]; set != nil {
-		for c := range set {
+	h.withSpace(space, func(f *spaceFeed) {
+		for c := range f.subs {
 			if bytes.Equal(c.user.SignPk, signPk) {
-				delete(set, c)
+				h.removeSpaceSub(f, c)
 			}
 		}
-		if len(set) == 0 {
-			delete(h.spaces, space)
-		}
-	}
+	})
 }
 
 // withDoc runs fn while holding the doc's lock.
@@ -389,44 +396,80 @@ func (h *Hub) removeSub(ds *docState, c *conn) {
 // broadcastHeads sends a raw DocHeads frame to every subscriber of space. Called under the doc
 // lock so per-doc heads are delivered in order.
 func (h *Hub) broadcastHeads(space string, frame []byte) {
-	h.spacesMu.Lock()
-	defer h.spacesMu.Unlock()
-	for c := range h.spaces[space] {
-		c.sendRaw(frame)
-	}
+	h.withSpace(space, func(f *spaceFeed) {
+		for c := range f.subs {
+			c.sendRaw(frame)
+		}
+	})
 }
 
 // subscribeSpace checks membership, registers c for a space's feed and enqueues the full
-// DocHeads, atomically with respect to incremental heads and to EvictMember.
+// DocHeads, atomically with respect to that space's incremental heads and to EvictMember.
 func (h *Hub) subscribeSpace(ctx context.Context, c *conn, space string) error {
-	h.spacesMu.Lock()
-	defer h.spacesMu.Unlock()
-	if _, _, err := c.membership(ctx, space); err != nil {
-		return err
-	}
-	heads, err := h.cfg.Store.DocHeads(ctx, space)
-	if err != nil {
-		return err
-	}
-	set := h.spaces[space]
-	if set == nil {
-		set = map[*conn]struct{}{}
-		h.spaces[space] = set
-	}
-	set[c] = struct{}{}
-	c.send(fullHeads(space, heads))
-	return nil
+	var opErr error
+	h.withSpace(space, func(f *spaceFeed) {
+		if _, _, opErr = c.membership(ctx, space); opErr != nil {
+			return
+		}
+		var heads []store.Doc
+		if heads, opErr = h.cfg.Store.DocHeads(ctx, space); opErr != nil {
+			return
+		}
+		h.addSpaceSub(f, c)
+		c.send(fullHeads(space, heads))
+	})
+	return opErr
 }
 
 func (h *Hub) unsubscribeSpace(c *conn, space string) {
+	h.withSpace(space, func(f *spaceFeed) { h.removeSpaceSub(f, c) })
+}
+
+// withSpace runs fn while holding the space feed's lock. Like withDoc, the feed is dropped once
+// nothing is using it and nobody is subscribed.
+func (h *Hub) withSpace(space string, fn func(f *spaceFeed)) {
 	h.spacesMu.Lock()
-	defer h.spacesMu.Unlock()
-	if set := h.spaces[space]; set != nil {
-		delete(set, c)
-		if len(set) == 0 {
+	f := h.spaces[space]
+	if f == nil {
+		f = &spaceFeed{subs: map[*conn]struct{}{}}
+		h.spaces[space] = f
+	}
+	f.refs++
+	h.spacesMu.Unlock()
+
+	defer func() {
+		h.spacesMu.Lock()
+		f.refs--
+		if f.refs == 0 {
 			delete(h.spaces, space)
 		}
+		h.spacesMu.Unlock()
+	}()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn(f)
+}
+
+// addSpaceSub / removeSpaceSub must be called with f.mu held.
+func (h *Hub) addSpaceSub(f *spaceFeed, c *conn) {
+	if _, ok := f.subs[c]; ok {
+		return
 	}
+	f.subs[c] = struct{}{}
+	h.spacesMu.Lock()
+	f.refs++
+	h.spacesMu.Unlock()
+}
+
+func (h *Hub) removeSpaceSub(f *spaceFeed, c *conn) {
+	if _, ok := f.subs[c]; !ok {
+		return
+	}
+	delete(f.subs, c)
+	h.spacesMu.Lock()
+	f.refs-- // never reaches 0 here: withSpace still holds a ref
+	h.spacesMu.Unlock()
 }
 
 // Stats is a snapshot of hub sizes, for tests.
