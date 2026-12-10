@@ -66,7 +66,29 @@ export interface MirrorOptions {
 	excluded?: () => string[];
 	/** Sync some files from the vault's config folder (root space only); see config-sync.ts. */
 	config?: { dir: string; file: (rel: string) => boolean; folder: (rel: string) => boolean };
+	/** Delete guard thresholds (defaults: `DEFAULT_DELETE_GUARDS`). */
+	guards?: Partial<DeleteGuards>;
 }
+
+/**
+ * When deletes are held back until the person confirms them ("delete guards"). Many files going
+ * missing at once is far more often a glitch (a settings folder that couldn't be read for a moment,
+ * a phone's storage acting up) than a decision, and a delete that reaches every device can't be
+ * undone by any one of them. The same thresholds apply to deletes made here (held before they're
+ * sent) and to deletes arriving from another device (held before this device's copies go).
+ */
+export interface DeleteGuards {
+	/** Local deletes are collected until this long passes without another (at most 3× as long). */
+	windowMs: number;
+	/** More files than this deleted at once are held. */
+	maxFiles: number;
+	/** More settings files (in the config folder) than this deleted at once are held… */
+	maxSettings: number;
+	/** …and so are more than this many, when that's over half the settings files this device syncs. */
+	settingsMajorityMin: number;
+}
+
+export const DEFAULT_DELETE_GUARDS: DeleteGuards = { windowMs: 1000, maxFiles: 50, maxSettings: 10, settingsMajorityMin: 4 };
 
 /** Default blob size cap when the host doesn't say. */
 export const DEFAULT_MAX_BLOB_BYTES = 100 * 1024 * 1024;
@@ -219,6 +241,16 @@ export class DiskMirror {
 	private unsyncedBlob = new Map<string, string>();
 	/** Entry ids whose last verify failed with an error (already reported to the user). */
 	private failing = new Set<string>();
+	/** Fires when deletes are held back or let go. */
+	readonly heldChanged = new Emitter<void>();
+	/** Local deletes waiting for the delete window to close (entry ids; see `flushDeletes`). */
+	private pendingDeletes = new Set<string>();
+	private deleteTimer: ReturnType<typeof setTimeout> | null = null;
+	private deleteWindowEnds = 0;
+	/** Local deletes the guards held back, until the person applies them or restores the files. */
+	private heldLocal = new Set<string>();
+	/** The reconcile running now was confirmed by the person (its deletes are marked so). */
+	private confirming = false;
 
 	constructor(
 		readonly space: SpaceSync,
@@ -348,6 +380,10 @@ export class DiskMirror {
 		for (const off of this.offs) off();
 		if (this.sweepTimer) clearTimeout(this.sweepTimer);
 		if (this.retryTimer) clearTimeout(this.retryTimer);
+		// Deletes still waiting are left undone: the next startup finds the files missing and
+		// decides then (its safety brake included).
+		if (this.deleteTimer) clearTimeout(this.deleteTimer);
+		this.deleteTimer = null;
 		await this.queue.catch(() => undefined);
 		await this.saveState();
 	}
@@ -357,7 +393,8 @@ export class DiskMirror {
 		for (;;) {
 			const q = this.queue;
 			await q.catch(() => undefined);
-			if (q === this.queue && this.touched.size === 0 && !this.sweepTimer && this.inflight.size === 0) return;
+			const waiting = this.sweepTimer || this.deleteTimer;
+			if (q === this.queue && this.touched.size === 0 && !waiting && this.inflight.size === 0) return;
 			if (q === this.queue) await new Promise((r) => setTimeout(r, SWEEP_DEBOUNCE_MS + 10));
 		}
 	}
@@ -875,20 +912,43 @@ export class DiskMirror {
 
 	// ───────────── startup reconcile ─────────────
 
-	/** Re-run the startup reconcile without the safety brake (the user confirmed what it paused). */
+	/**
+	 * Apply what the safety brake held back (the person confirmed it): deletes made here at once,
+	 * then the startup reconcile again without the brake. Deletes applied so are marked confirmed,
+	 * so other devices don't ask again.
+	 */
 	async forceReconcile(): Promise<void> {
-		await this.enqueue(() => this.reconcileAll(true));
+		await this.enqueue(async () => {
+			const go: Entry[] = [];
+			for (const id of this.heldLocal) {
+				const e = this.index.get(id);
+				if (e && !e.deleted && !(await this.vault.exists(this.placeOf(e)))) go.push(e);
+			}
+			this.heldLocal.clear();
+			this.deleteEntries(go, true);
+			this.heldChanged.emit();
+			await this.reconcileAll(true);
+		});
 	}
 
 	/** Write back every synced file that's missing on disk (the other answer to the brake). */
 	restoreMissing(): void {
+		const folders = [...this.heldLocal].map((id) => this.index.get(id)).filter((e): e is Entry => !!e && !e.deleted && e.kind === "folder");
+		this.heldLocal.clear();
+		this.heldChanged.emit();
+		if (folders.length)
+			void this.enqueue(async () => {
+				for (const f of folders.sort((a, b) => a.path.length - b.path.length)) await this.vault.mkdir(this.toVault(f.path));
+			});
 		for (const e of this.index.live()) if (e.kind !== "folder") this.touch(e.id);
 	}
 
 	private async reconcileAll(force = false): Promise<void> {
+		this.confirming = force;
 		try {
 			await this.reconcilePlan(force);
 		} finally {
+			this.confirming = false;
 			this.peeked.clear();
 		}
 	}
@@ -926,6 +986,8 @@ export class DiskMirror {
 		const prefetch = new Map<() => Promise<void>, string>(); // step → doc it will wait for
 		let overwrites = 0;
 		let deletes = 0;
+		/** Files deleted here while we weren't running (see the safety brake). */
+		const gone: Entry[] = [];
 
 		// 2. live index entries; entries that moved since we last materialized them go first, so
 		//    their files leave the old path before another entry claims it.
@@ -938,7 +1000,7 @@ export class DiskMirror {
 			const vp = this.toVault(e.path);
 			if (!this.inScope(vp, e.kind === "folder" ? "folder" : "file")) continue; // inside a share mount
 			if (e.kind === "folder") {
-				if (!diskFolders.has(k)) plan.push(() => this.vault.mkdir(vp));
+				if (!diskFolders.has(k) && !this.deleting(e.id)) plan.push(() => this.vault.mkdir(vp));
 				diskFolders.delete(k);
 				continue;
 			}
@@ -974,7 +1036,10 @@ export class DiskMirror {
 				return "none" as const;
 			});
 			if (decision === "overwrite") overwrites++;
-			if (decision === "delete") deletes++;
+			if (decision === "delete") {
+				deletes++;
+				gone.push(e);
+			}
 			const step = () =>
 				this.reconcileEntry(e, actual ?? vp, base).catch((err) => {
 					if (err instanceof DiskChanged) throw err;
@@ -1038,7 +1103,9 @@ export class DiskMirror {
 		const total = Math.max(1, [...byPath.values()].filter((e) => e.kind !== "folder").length);
 		const brake = this.opts.brake ?? { minFiles: 20, fraction: 0.25 };
 		const destructive = overwrites + deletes;
-		if (!force && destructive > brake.minFiles && destructive / total > brake.fraction) {
+		// Also when many files went missing at once by the same measure as live deletes (`tooMany`):
+		// e.g. the settings folder, a few percent of a big vault's files.
+		if (!force && ((destructive > brake.minFiles && destructive / total > brake.fraction) || this.tooMany(gone))) {
 			this.notices.emit({
 				kind: "brake",
 				message: `Sync paused: ${destructive} of ${total} files changed or went missing while Tezca wasn't running, so nothing was overwritten or deleted on your other devices. If that's intended, run the command "Force full reconcile". To get the files back instead, run "Restore files missing from this device".`,
@@ -1191,11 +1258,11 @@ export class DiskMirror {
 	/** Startup reconcile of a blob entry: detect offline deletes, then verify. */
 	private async reconcileBlob(e: Entry, vp: string, base: Baseline | undefined): Promise<void> {
 		if (base && !(await this.vault.exists(vp))) {
-			if (this.removedLocally(vp)) return; // a local delete/move of it is queued
+			if (this.removedLocally(vp, e.id)) return; // a local delete/move of it is queued
 			// Deleted while we were not running. A newer remote version beats the delete.
 			if (this.brakeEngaged) return;
 			if (!e.blob || e.blob.hash === base.hash) {
-				this.index.tombstone(e.id, LOCAL_ORIGIN);
+				this.index.tombstone(e.id, LOCAL_ORIGIN, this.confirming);
 				this.dropBaseline(e.id);
 				return;
 			}
@@ -1221,12 +1288,12 @@ export class DiskMirror {
 			const C = model.read(doc);
 			const D = await this.readText(vp);
 			if (D === null) {
-				if (base && this.removedLocally(vp)) return; // a local delete/move of it is queued
+				if (base && this.removedLocally(vp, e.id)) return; // a local delete/move of it is queued
 				if (base) {
 					// Previously materialized here and now gone: deleted while we were not running.
 					if (fingerprint(C) === base.hash || !doc.isSynced) {
 						if (this.brakeEngaged) return;
-						this.index.tombstone(e.id, LOCAL_ORIGIN);
+						this.index.tombstone(e.id, LOCAL_ORIGIN, this.confirming);
 						this.dropBaseline(e.id);
 					} else {
 						// Remote edits since our baseline beat the offline delete.
@@ -1337,9 +1404,9 @@ export class DiskMirror {
 		this.dispatchEvent(ev);
 	}
 
-	/** Is a local delete/move of this path waiting to be handled? */
-	private removedLocally(vp: string): boolean {
-		return this.goingAway.has(vp) || this.earlyGone.has(vp);
+	/** Is a local delete/move of this path (or of entry `id`) waiting to be handled? */
+	private removedLocally(vp: string, id?: string): boolean {
+		return this.goingAway.has(vp) || this.earlyGone.has(vp) || (id !== undefined && this.pendingDeletes.has(id));
 	}
 
 	private dispatchEvent(ev: VaultEvent) {
@@ -1422,6 +1489,7 @@ export class DiskMirror {
 			if (gone) this.touch(gone.id);
 			return;
 		}
+		if (known) this.rewritten(known, rel, fingerprint(D));
 		if (this.consumeExpectedWrite(vp, D)) return;
 		const e = this.entryByPath(rel);
 		if (!e) return this.importNewFile(vp);
@@ -1468,6 +1536,8 @@ export class DiskMirror {
 			if (gone) this.touch(gone.id);
 			return;
 		}
+		const known = this.entryByPath(rel);
+		if (known) this.rewritten(known, rel, bytesFingerprint(D));
 		if (this.consumeExpectedHash(vp, bytesFingerprint(D))) return;
 		const e = this.entryByPath(rel);
 		if (!e) return this.importNewFile(vp);
@@ -1666,22 +1736,164 @@ export class DiskMirror {
 		}
 	}
 
+	/** A file or folder was deleted here: its delete waits for the delete window (`flushDeletes`). */
 	private async onLocalDelete(vp: string, kind: "file" | "folder"): Promise<void> {
 		const rel = this.toRel(vp)!;
 		const e = this.entryByPath(rel);
-		if (e) {
-			this.index.tombstone(e.id, LOCAL_ORIGIN);
-			this.dropBaseline(e.id);
+		const tomb = kind === "file" ? this.tombstonedAt(rel) : undefined;
+		if (tomb && (!e || !this.state.baselines[e.id])) {
+			// The file was one deleted on another device too (that delete not yet applied here), not
+			// the one now at its path elsewhere (which this device hasn't written yet): nothing to send.
+			this.dropBaseline(tomb.id);
+			return;
 		}
+		const ids = e ? [e.id] : [];
 		if (kind === "folder" || e?.kind === "folder") {
 			const prefix = canonicalPath(rel) + "/";
-			for (const c of this.index.live()) {
-				if (canonicalPath(c.path).startsWith(prefix)) {
-					this.index.tombstone(c.id, LOCAL_ORIGIN);
-					this.dropBaseline(c.id);
-				}
-			}
+			for (const c of this.index.live()) if (canonicalPath(c.path).startsWith(prefix)) ids.push(c.id);
 		}
+		if (ids.every((id) => this.index.get(id)?.kind === "folder")) {
+			// Only (empty) folders: nothing to count or hold, and other devices only remove a folder
+			// that's empty there too.
+			return this.deleteEntries(ids.map((id) => this.index.get(id)!), false);
+		}
+		for (const id of ids) {
+			this.pendingDeletes.add(id);
+			this.heldLocal.delete(id);
+		}
+		if (ids.length) this.scheduleDeleteFlush();
+	}
+
+	// ───────────── delete guards ─────────────
+
+	private get guards(): DeleteGuards {
+		return { ...DEFAULT_DELETE_GUARDS, ...this.opts.guards };
+	}
+
+	/** Where an entry's file is on this device: where it was last put, else its index path. */
+	private placeOf(e: Entry): string {
+		return this.toVault(this.state.baselines[e.id]?.path ?? e.path);
+	}
+
+	/** A timer for `fn` after `windowMs` without another call, or 3× that after the first call at most. */
+	private debounce(timer: ReturnType<typeof setTimeout> | null, ends: number, fn: () => void): [ReturnType<typeof setTimeout>, number] {
+		const now = Date.now();
+		const w = this.guards.windowMs;
+		if (timer) clearTimeout(timer);
+		else ends = now + 3 * w;
+		return [setTimeout(fn, Math.max(0, Math.min(w, ends - now))), ends];
+	}
+
+	private scheduleDeleteFlush() {
+		if (this.stopped) return;
+		[this.deleteTimer, this.deleteWindowEnds] = this.debounce(this.deleteTimer, this.deleteWindowEnds, () => {
+			this.deleteTimer = null;
+			void this.enqueue(() => this.flushDeletes());
+		});
+	}
+
+	/**
+	 * Apply the local deletes collected over the delete window, except:
+	 * - a file that's on disk again by now wasn't deleted (a listing that missed it for a moment, or
+	 *   a delete and re-create): it's left as it is;
+	 * - too many files at once (`tooMany`) are held, on this device only, until the person applies
+	 *   the deletes ("Apply changes…", `forceReconcile`) or gets the files back (`restoreMissing`).
+	 */
+	private async flushDeletes(): Promise<void> {
+		const ids = [...this.pendingDeletes];
+		this.pendingDeletes.clear();
+		const go: Entry[] = [];
+		for (const id of ids) {
+			const e = this.index.get(id);
+			if (!e || e.deleted) continue;
+			const vp = this.placeOf(e);
+			if (await this.vault.exists(vp)) {
+				if (e.kind !== "folder") this.touch(id);
+				continue;
+			}
+			go.push(e);
+		}
+		if (!go.length) return;
+		const files = go.filter((e) => e.kind !== "folder");
+		if (this.tooMany(files)) {
+			for (const e of go) this.heldLocal.add(e.id);
+			const settings = files.filter((e) => this.isConfigPath(e.path)).length;
+			log.warn(`${files.length} files were deleted at once (${settings} settings files): holding the deletes until confirmed`);
+			this.notices.emit({
+				kind: "brake",
+				message: `Sync paused: ${files.length} files${settingsNote(settings, files.length)} were deleted on this device at once, so they weren't deleted on your other devices. If you meant to delete them, choose "Apply changes…". To get them back, choose "Restore missing files".`,
+			});
+			this.heldChanged.emit();
+			return;
+		}
+		this.deleteEntries(go, false);
+	}
+
+	/** Tombstone these entries (in one index change) and forget their files here. */
+	private deleteEntries(entries: Entry[], confirmed: boolean) {
+		if (!entries.length) return;
+		this.index.ydoc.transact(() => {
+			for (const e of entries) {
+				this.index.tombstone(e.id, LOCAL_ORIGIN, confirmed);
+				this.dropBaseline(e.id);
+			}
+		}, LOCAL_ORIGIN);
+	}
+
+	/** Was this entry deleted here, its delete waiting or held? */
+	private deleting(id: string): boolean {
+		return this.pendingDeletes.has(id) || this.heldLocal.has(id);
+	}
+
+	/**
+	 * A file was written at `rel`, where entry `e` has a delete waiting or held. The same file back
+	 * (as last synced, or a settings file, which is known by its path) isn't deleted after all, nor
+	 * is one whose delete is held (the person hasn't decided yet): it's an edit. Anything else is a
+	 * new file made after the delete, which is applied first.
+	 */
+	private rewritten(e: Entry, rel: string, hash: string) {
+		if (this.heldLocal.delete(e.id)) return;
+		if (!this.pendingDeletes.has(e.id)) return;
+		this.pendingDeletes.delete(e.id);
+		if (this.isConfigPath(rel) || this.state.baselines[e.id]?.hash === hash) return;
+		this.deleteEntries([e], false);
+	}
+
+	/** Apply waiting deletes at or under `rel` now: a rename is about to put something there. */
+	private settleDeletesAt(rel: string) {
+		if (!this.pendingDeletes.size) return;
+		const k = canonicalPath(rel);
+		const go: Entry[] = [];
+		for (const id of this.pendingDeletes) {
+			const e = this.index.get(id);
+			if (!e || e.deleted) continue;
+			const p = canonicalPath(this.state.baselines[id]?.path ?? e.path);
+			if (p === k || p.startsWith(k + "/")) go.push(e);
+		}
+		for (const e of go) this.pendingDeletes.delete(e.id);
+		this.deleteEntries(go, false);
+	}
+
+	/** Settings files this device has synced (live, or deleted elsewhere but not yet here). */
+	private syncedSettings(): number {
+		let n = 0;
+		for (const id of Object.keys(this.state.baselines)) {
+			const e = this.index.get(id);
+			if (e && e.kind !== "folder" && this.isConfigPath(e.path)) n++;
+		}
+		return n;
+	}
+
+	/** Are `files` files deleted together (`settings` of them settings files) more than may go without asking? */
+	private tooManyCount(files: number, settings: number, settingsSynced: number): boolean {
+		const g = this.guards;
+		if (files > g.maxFiles || settings > g.maxSettings) return true;
+		return settings > g.settingsMajorityMin && settings * 2 > settingsSynced;
+	}
+
+	/** Are these files, deleted together, more than may be deleted without asking? */
+	private tooMany(files: Entry[]): boolean {
+		return this.tooManyCount(files.length, files.filter((e) => this.isConfigPath(e.path)).length, this.syncedSettings());
 	}
 
 	private async onLocalRename(oldVp: string, newVp: string, kind: "file" | "folder"): Promise<void> {
@@ -1689,6 +1901,7 @@ export class DiskMirror {
 		const newIn = this.inScope(newVp, kind);
 		const oldRel = this.toRel(oldVp);
 		const newRel = this.toRel(newVp);
+		if (newRel !== null) this.settleDeletesAt(newRel);
 		const e = oldRel ? this.entryByPath(oldRel) : undefined;
 		if (!e) {
 			if (newIn && newRel && this.entryByPath(newRel)) return; // already moved (e.g. child of a renamed folder)
@@ -1758,6 +1971,7 @@ export class DiskMirror {
 			.sort((a, b) => a.path.length - b.path.length);
 		for (const f of folders) {
 			const vp = this.toVault(f.path);
+			if (this.deleting(f.id)) continue; // deleted here, not yet everywhere
 			if (!(await this.vault.exists(vp))) await this.vault.mkdir(vp);
 		}
 		for (const r of renames) this.touch(r.id);
@@ -1986,7 +2200,7 @@ export class DiskMirror {
 				return;
 			}
 			if (D === null) {
-				if (this.removedLocally(vp)) return; // a local delete/move of this file is queued
+				if (this.removedLocally(vp, id)) return; // a local delete/move of this file is queued
 				await this.selfWrite(vp, C, null);
 				await this.setBaseline(id, e.path, C);
 				return;
@@ -2222,7 +2436,7 @@ export class DiskMirror {
 			return;
 		}
 		if (dh === null) {
-			if (this.removedLocally(vp)) return; // a local delete/move of this file is queued
+			if (this.removedLocally(vp, id)) return; // a local delete/move of this file is queued
 			await this.writeRemoteBlob(e, C, null);
 			return;
 		}
@@ -2483,11 +2697,16 @@ export class DiskMirror {
 	}
 
 	get pendingWork(): number {
-		return this.queueDepth + this.touched.size;
+		return this.queueDepth + this.touched.size + this.pendingDeletes.size;
 	}
 }
 
 export { REMOTE_ORIGIN };
+
+/** " (all of them settings files)", " (3 of them settings files)" or "". */
+function settingsNote(settings: number, of: number): string {
+	return settings ? ` (${settings === of ? "all" : settings} of them settings files)` : "";
+}
 
 /** "a/b/c.md" → ["a", "a/b"] */
 function folderAncestors(rel: string): string[] {

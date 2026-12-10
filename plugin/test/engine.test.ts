@@ -175,8 +175,8 @@ describe("sync engine (mock host)", () => {
 		clients = clients.filter((c) => c !== b);
 		b.vault.files.set("n.md", "v1 + local edit while closed");
 		await a.vault.remove("n.md");
+		await eventually(() => !a.engine.mirror!.index.live().some((e) => e.path === "n.md"), 5000, "A's delete");
 		await a.engine.idle();
-		await eventually(() => true, 300);
 		const b2 = await startClient(host, id, spaceId, "B", b.vault, b.store);
 		clients.push(b2);
 		await converged(a, b2);

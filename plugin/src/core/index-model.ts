@@ -19,6 +19,11 @@ export interface Entry {
 	blob?: BlobRef | null;
 	/** Blob entries: earlier versions, newest first. */
 	prev?: BlobRef[];
+	/**
+	 * Deleted as part of a bulk delete the person confirmed on the device that made it, so other
+	 * devices apply it without asking again (see DiskMirror's delete guards).
+	 */
+	confirmed?: boolean;
 }
 
 /** A name with a collision-rename suffix: "name (abcdef)" or "name (abcdef).ext". */
@@ -182,12 +187,14 @@ export class IndexModel {
 		}, origin);
 	}
 
-	tombstone(id: string, origin?: unknown): void {
+	/** Mark an entry deleted; `confirmed`: part of a bulk delete the person confirmed. */
+	tombstone(id: string, origin?: unknown, confirmed = false): void {
 		const m = this.files.get(id);
 		if (!m || m.get("deleted") === true) return;
 		this.ydoc.transact(() => {
 			m.set("deleted", true);
 			m.set("mtime", Date.now());
+			if (confirmed) m.set("confirmed", true);
 		}, origin);
 	}
 
@@ -196,6 +203,7 @@ export class IndexModel {
 		if (!m) return;
 		this.ydoc.transact(() => {
 			m.set("deleted", false);
+			if (m.has("confirmed")) m.delete("confirmed");
 			m.set("path", path);
 			m.set("mtime", Date.now());
 		}, origin);
@@ -245,6 +253,7 @@ function toEntry(id: string, m: Y.Map<unknown>): Entry | null {
 		ctime: Number(m.get("ctime") ?? 0),
 		mtime: Number(m.get("mtime") ?? 0),
 	};
+	if (e.deleted && m.get("confirmed") === true) e.confirmed = true;
 	if (kind === "blob") {
 		e.blob = parseRef(m.get("blob"));
 		e.prev = parseRefs(m.get("prev"));

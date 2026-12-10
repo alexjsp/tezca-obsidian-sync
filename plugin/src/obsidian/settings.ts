@@ -140,7 +140,7 @@ export class TezcaSettingTab extends PluginSettingTab {
 				.setClass("tezca-attention")
 				.setName("Sync is paused")
 				.setDesc(
-					"Many files changed or went missing while Tezca wasn't running, so nothing was overwritten or deleted on your other devices. Restore the missing files to this device, or apply this device's changes and deletions everywhere.",
+					"Many files changed or went missing on this device, so nothing was overwritten or deleted on your other devices. Restore the missing files to this device, or apply this device's changes and deletions everywhere.",
 				)
 				.addButton((b) => b.setButtonText("Restore missing files").setCta().onClick(() => p.restoreMissing()))
 				.addButton((b) => b.setButtonText("Apply changes…").onClick(() => void p.forceReconcile()));

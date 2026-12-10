@@ -6,7 +6,7 @@ import { BlobClient } from "./blobs";
 import { HostConnection, type ConnStatus, type WSCtor } from "./connection";
 import { fromB64u, newSpaceKey, randomBytes, unwrapInvite, wrapForInvite, wrapKey, b64u, type Identity } from "./crypto";
 import { anyConfig, configFileIncluded, configFolderIncluded, type ConfigCategories } from "./config-sync";
-import { DEFAULT_MAX_BLOB_BYTES, DiskMirror, LOCAL_ORIGIN, type MirrorNotice } from "./mirror";
+import { DEFAULT_MAX_BLOB_BYTES, DiskMirror, LOCAL_ORIGIN, type DeleteGuards, type MirrorNotice } from "./mirror";
 import { safeAvatar, safeColor, safeName } from "./presence";
 import { Mounts, mountPathProblem, safeFolderName, within, type Mount } from "./mounts";
 import { HostApi, ShareApi, createSpace, fetchHttp, listSpaces, normalizeHost, waitOnline, type HttpFn, type ShareRole } from "./setup";
@@ -43,6 +43,8 @@ export interface EngineOptions {
 	profile?: () => { name: string; color: string };
 	/** Config-folder sync (private space only): which categories, the folder, and our own plugin id. */
 	config?: { dir: string; categories: ConfigCategories; ownPluginId: string };
+	/** When deletes are held back until confirmed (tests and the simulator tune these). */
+	deleteGuards?: Partial<DeleteGuards>;
 }
 
 export interface EngineStatus {
@@ -291,6 +293,7 @@ export class SyncEngine {
 			maxBlobBytes: () => l.maxBlobBytes,
 			retryMs: this.opts.blobRetryMs,
 			excluded,
+			guards: this.opts.deleteGuards,
 		});
 		mirror.notices.on((n) => {
 			if (n.kind === "brake") {
@@ -301,6 +304,7 @@ export class SyncEngine {
 		});
 		mirror.docReplaced.on((d) => this.docReplaced.emit(d));
 		mirror.localOnlyChanged.on(() => this.localOnlyChanged.emit());
+		mirror.heldChanged.on(() => this.emitStatus());
 		mirror.idleChanged.on(() => this.emitStatus());
 		space.pendingChanged.on(() => this.emitStatus());
 		return mirror;

@@ -549,6 +549,8 @@ kind ignore the entry. Files under the vault's config folder (`.obsidian/…`) a
 as `blob` entries, for the categories each device opted into. A `blob` entry also has `blob` = JSON `{id, epoch, size, hash}` (`hash` is an unkeyed
 BLAKE2b-128 hex of the plaintext, for local change detection) or is absent while the first upload is
 pending, and `prev` = JSON array of up to 20 earlier `blob` values (newest first), its version history.
+A deleted entry may also have `confirmed` = `true`: it was deleted in a bulk delete the person confirmed
+on the device that made it, so other devices apply it without asking again. Reviving an entry removes it.
 
 ## Pairing payload (plugin-defined, opaque to the server)
 

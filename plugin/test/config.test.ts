@@ -5,7 +5,7 @@ import { SyncEngine } from "../src/core/engine";
 import { MemoryStore } from "../src/core/store";
 import { MemoryVault } from "../src/core/vault";
 import type { MockHost } from "./mock-host";
-import { converged, eventually, setupHost, type Client } from "./helpers";
+import { TEST_GUARDS, converged, eventually, setupHost, type Client } from "./helpers";
 
 const ALL: ConfigCategories = { core: true, appearance: true, hotkeys: true, plugins: true, pluginCode: true };
 
@@ -56,6 +56,7 @@ async function start(host: MockHost, id: Awaited<ReturnType<typeof setupHost>>["
 		startupWaitMs: 3000,
 		blobRetryMs: 200,
 		config: { dir: ".obsidian", categories, ownPluginId: "tezca-sync" },
+		deleteGuards: TEST_GUARDS,
 	});
 	await engine.start();
 	const c = { name, vault, store, engine };

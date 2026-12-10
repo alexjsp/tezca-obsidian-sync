@@ -1,10 +1,16 @@
 import { HostConnection } from "../src/core/connection";
 import { bytesFingerprint, identityFromSeed, randomBytes, type Identity } from "../src/core/crypto";
-import { SyncEngine } from "../src/core/engine";
+import { SyncEngine, type EngineOptions } from "../src/core/engine";
 import { createRootSpace, waitOnline } from "../src/core/setup";
 import { MemoryStore } from "../src/core/store";
 import { MemoryVault } from "../src/core/vault";
 import { MockHost } from "./mock-host";
+
+/**
+ * Tests wait a shorter delete window than the default (deletes made together in a test arrive
+ * together); tests of the delete guards themselves set their own.
+ */
+export const TEST_GUARDS = { windowMs: 50 };
 
 export interface Client {
 	name: string;
@@ -34,6 +40,7 @@ export async function startClient(
 	store = new MemoryStore(),
 	isBound?: (p: string) => boolean,
 	startupWaitMs = 3000,
+	extra: Partial<EngineOptions> = {},
 ): Promise<Client> {
 	const engine = new SyncEngine({
 		host: "http://mock",
@@ -49,6 +56,8 @@ export async function startClient(
 		isBound,
 		http: host.http,
 		blobRetryMs: 200,
+		deleteGuards: TEST_GUARDS,
+		...extra,
 	});
 	await engine.start();
 	return { name, vault, store, engine };

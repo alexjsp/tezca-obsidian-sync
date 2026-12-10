@@ -574,7 +574,7 @@ export default class TezcaPlugin extends Plugin {
 		this.brakeNotice?.hide();
 		const frag = createFragment();
 		frag.createDiv({
-			text: `Tezca: ${this.brakeMessage || "Sync paused: many files changed or went missing while Tezca wasn't running, so nothing was overwritten or deleted on your other devices."}`,
+			text: `Tezca: ${this.brakeMessage || "Sync paused: many files changed or went missing on this device, so nothing was overwritten or deleted on your other devices."}`,
 		});
 		const actions = frag.createDiv({ cls: "tezca-notice-actions" });
 		const notice = new Notice(frag, 0);

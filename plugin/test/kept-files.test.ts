@@ -7,7 +7,7 @@ import { DiskMirror, type MirrorNotice } from "../src/core/mirror";
 import { MemoryStore } from "../src/core/store";
 import { MemoryVault } from "../src/core/vault";
 import type { MockHost } from "./mock-host";
-import { converged, eventually, setupHost, type Client } from "./helpers";
+import { TEST_GUARDS, converged, eventually, setupHost, type Client } from "./helpers";
 
 const ALL: ConfigCategories = { core: true, appearance: true, hotkeys: true, plugins: true, pluginCode: true };
 
@@ -32,6 +32,7 @@ async function start(host: MockHost, id: Identity, spaceId: string, name: string
 		startupWaitMs: 3000,
 		blobRetryMs: 200,
 		config: { dir: ".obsidian", categories, ownPluginId: "tezca-sync" },
+		deleteGuards: TEST_GUARDS,
 	});
 	const notices: MirrorNotice[] = [];
 	engine.notices.on((n) => notices.push(n));
@@ -63,6 +64,13 @@ function seed(v: MemoryVault, files: Record<string, string>) {
 async function text(v: MemoryVault, p: string): Promise<string | null> {
 	const b = await v.readBinary(p);
 	return b === null ? null : new TextDecoder().decode(b);
+}
+
+/** Delete these files on a device and confirm it (that many at once, the delete guards ask first). */
+async function deleteConfirmed(c: { vault: MemoryVault; engine: SyncEngine }, paths: string[]) {
+	for (const p of paths) await c.vault.remove(p);
+	await eventually(() => c.engine.currentStatus().paused, 5000, "the deletes held until confirmed");
+	await c.engine.forceReconcile();
 }
 
 /** A settings folder like the one in the incident: plugins with code, settings, a theme and a snippet. */
@@ -113,7 +121,7 @@ describe("files kept after being deleted on another device", () => {
 		await stop(b);
 
 		// A deletes its whole settings folder (e.g. an app reinstall); B had lost its record of them.
-		for (const p of paths) await a.vault.remove(p);
+		await deleteConfirmed(a, paths);
 		await eventually(() => paths.every((p) => !isLive(a, p)) && a.engine.currentStatus().unsent === 0, 5000, "A deleted them");
 		await a.engine.idle();
 		await forgetSynced(b, spaceId, ".obsidian/");
@@ -286,7 +294,7 @@ describe("a kept file whose path gets a newer version from another device", () =
 		await eventually(async () => (await Promise.all(paths.map((p) => b.vault.exists(p)))).every(Boolean), 8000, "B has the settings");
 		await converged(a, b);
 		await stop(b);
-		for (const p of paths) await a.vault.remove(p);
+		await deleteConfirmed(a, paths);
 		await eventually(() => paths.every((p) => !isLive(a, p)) && a.engine.currentStatus().unsent === 0, 5000, "A deleted them");
 		await a.engine.idle();
 		await forgetSynced(b, spaceId, ".obsidian/");

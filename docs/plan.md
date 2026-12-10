@@ -62,6 +62,11 @@ Agreed 2026-11-23. Background and prior art: [research.md](research.md).
 - A locally modified file beats a remote delete. Unknown baselines preserve without reviving.
 - Safety brake: block a reconcile pass that would overwrite >20 files and >25% of a space.
 - Delete guards (after a phone sent deletes for its whole settings folder during a live scan, 3 Dec 2026):
+  - Local deletes are collected for a moment (1 s without another, 3 s at most). A file back on disk by
+    then wasn't deleted. More than 50 files at once, or more than 10 settings files, or more than 4 that
+    are over half the settings files the device syncs, are held on that device until the person applies
+    them or restores the files (the safety brake's two answers). The same measure brakes the startup
+    reconcile. Confirmed deletes are marked `confirmed` in the index, so other devices don't ask again.
   - A config-folder scan missing several files lists the folder again 1.5 s later; only files missing
     both times are reported deleted.
 

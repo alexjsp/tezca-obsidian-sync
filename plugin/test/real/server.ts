@@ -131,6 +131,7 @@ export async function startDevice(server: RealServer, user: User, name: string, 
 		startupWaitMs: 3000,
 		blobRetryMs: 200,
 		profile: () => ({ name: user.name, color: "#8a5cf5" }),
+		deleteGuards: { windowMs: 50 },
 	});
 	await engine.start();
 	return { user, name, vault, store, engine };
