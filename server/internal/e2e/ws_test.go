@@ -620,3 +620,63 @@ func TestWSHistory(t *testing.T) {
 	v.send(&pb.ClientFrame{Msg: &pb.ClientFrame_ListVersions{ListVersions: &pb.ListVersions{Rid: 52, SpaceId: space, DocId: "a/b"}}})
 	v.expectError(52, pb.ErrorCode_ERROR_CODE_BAD_REQUEST)
 }
+
+// TestWSGetUpdates covers UpdateRange paging: an answer stops at RangeMaxBytes with Done=false,
+// asking again from its last seq picks up the rest with no gap or duplicate, and non-members
+// can't read.
+func TestWSGetUpdates(t *testing.T) {
+	e := newEnv(t, nil)
+	admin := newIdent()
+	e.claim(admin)
+	a := e.dial(admin, "dev-a")
+	space := randSpaceID()
+	a.createSpace(1, space)
+
+	// Three updates, two of which fit under the byte cap.
+	size := ws.RangeMaxBytes * 3 / 8
+	var payloads [][]byte
+	for i := range 3 {
+		p := bytes.Repeat([]byte{byte('a' + i)}, size)
+		payloads = append(payloads, p)
+		a.push(uint32(10+i), space, "doc", 0, p)
+		if ack := a.recv().GetAck(); ack == nil || ack.Seq != uint64(i+1) {
+			t.Fatalf("ack %d: %v", i, ack)
+		}
+	}
+	get := func(rid uint32, from uint64) *pb.UpdateRange {
+		t.Helper()
+		a.send(&pb.ClientFrame{Msg: &pb.ClientFrame_GetUpdates{GetUpdates: &pb.GetUpdates{Rid: rid, SpaceId: space, DocId: "doc", FromSeq: from}}})
+		r := a.recv().GetUpdateRange()
+		if r == nil || r.Rid != rid || r.SpaceId != space || r.DocId != "doc" {
+			t.Fatalf("expected UpdateRange rid %d, got %v", rid, r)
+		}
+		return r
+	}
+	var seqs []uint64
+	collect := func(r *pb.UpdateRange) {
+		for _, u := range r.Updates {
+			if !bytes.Equal(u.Payload, payloads[u.Seq-1]) || !bytes.Equal(u.Author, admin.pk) {
+				t.Fatalf("update %d: wrong payload or author", u.Seq)
+			}
+			seqs = append(seqs, u.Seq)
+		}
+	}
+	first := get(20, 0)
+	if first.Done || len(first.Updates) != 2 {
+		t.Fatalf("first page: done=%v, %d updates", first.Done, len(first.Updates))
+	}
+	collect(first)
+	second := get(21, seqs[len(seqs)-1])
+	if !second.Done {
+		t.Fatalf("second page not done")
+	}
+	collect(second)
+	if !reflect.DeepEqual(seqs, seqRange(1, 3)) {
+		t.Fatalf("seqs across pages: %v", seqs)
+	}
+
+	// A host member who isn't in the space can't read it.
+	m := e.dial(e.join(admin, "member"), "m")
+	m.send(&pb.ClientFrame{Msg: &pb.ClientFrame_GetUpdates{GetUpdates: &pb.GetUpdates{Rid: 30, SpaceId: space, DocId: "doc"}}})
+	m.expectError(30, pb.ErrorCode_ERROR_CODE_FORBIDDEN)
+}
