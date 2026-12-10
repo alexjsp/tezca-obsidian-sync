@@ -2,9 +2,48 @@
 import * as Y from "yjs";
 import { describe, expect, it } from "vitest";
 import { applyCanvas, canvasText, formatCanvas, parseCanvas, sameCanvas } from "../src/core/canvas";
+import { limits } from "../src/core/doc-sync";
 
 const canvas = (nodes: object[], edges: object[] = []) => formatCanvas({ nodes: nodes as never, edges: edges as never, extra: {} });
 const node = (id: string, extra: object = {}) => ({ id, type: "text", text: `card ${id}`, x: 0, y: 0, width: 200, height: 60, ...extra });
+
+describe("a canvas larger than one push", () => {
+	const was = limits.maxUpdateBytes;
+	afterEach(() => {
+		limits.maxUpdateBytes = was;
+	});
+
+	it("changes in pieces that each fit, and arrives whole", () => {
+		limits.maxUpdateBytes = 16 * 1024;
+		const nodes = Array.from({ length: 200 }, (_, i) => node(`n${i}`, { text: `card ${i} `.repeat(20) }));
+		nodes.push(node("long", { text: "a very long card ".repeat(3_000) }));
+		const edges = [{ id: "e1", fromNode: "n0", toNode: "long" }];
+		const text = canvas(nodes, edges);
+		const doc = new Y.Doc();
+		const updates: Uint8Array[] = [];
+		doc.on("update", (u: Uint8Array) => updates.push(u));
+		applyCanvas(doc, null, text, "t");
+		expect(canvasText(doc)).toBe(text);
+		expect(updates.length).toBeGreaterThan(10);
+		for (const u of updates) expect(u.length).toBeLessThan(limits.maxUpdateBytes / 2);
+		const other = new Y.Doc();
+		for (const u of updates) Y.applyUpdate(other, u);
+		expect(canvasText(other)).toBe(text);
+
+		// A later edit to the long card goes in pieces too, on top of what's there.
+		const edited = canvas(
+			nodes.map((n) => (n.id === "long" ? { ...n, text: n.text + " and then some more".repeat(2_000) } : n)),
+			edges,
+		);
+		updates.length = 0;
+		applyCanvas(doc, text, edited, "t");
+		expect(canvasText(doc)).toBe(edited);
+		expect(updates.length).toBeGreaterThan(1);
+		for (const u of updates) expect(u.length).toBeLessThan(limits.maxUpdateBytes / 2);
+		for (const u of updates) Y.applyUpdate(other, u);
+		expect(canvasText(other)).toBe(edited);
+	});
+});
 
 function sync(a: Y.Doc, b: Y.Doc) {
 	Y.applyUpdate(b, Y.encodeStateAsUpdate(a, Y.encodeStateVector(b)));

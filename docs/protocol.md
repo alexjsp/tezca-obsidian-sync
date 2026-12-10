@@ -249,7 +249,9 @@ lock, sends the backlog, and registers the subscriber atomically.
 - Order on the sender's connection: the Ack is sent after any earlier live updates for that doc,
   so the sender sees seqs in order.
 - Clients keep each payload under the limit: a backlog of unsent updates (a long offline session)
-  goes out in several pushes, merged up to the limit each.
+  goes out in several pushes, merged up to the limit each. Text the plugin puts into a doc from
+  disk (a new or changed file, however large) goes in as several transactions of at most a quarter
+  of the limit each, so every update fits; only a single editor change (a huge paste) can exceed it.
 - `INTERNAL` and `EPOCH_STALE` are worth retrying (the latter after `ListSpaces`). Other errors are
   final for that update, and later updates built on it can't be integrated by anyone. The plugin
   then drops the doc's unacknowledged updates, fetches the doc again from seq 0 into a new `Y.Doc`

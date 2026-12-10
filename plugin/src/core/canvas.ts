@@ -7,7 +7,7 @@
 //   nodeOrder / edgeOrder: Y.Array<id> (z-order / file order)
 //   extra:  Y.Map<key, JSON value> for any other top-level keys
 import * as Y from "yjs";
-import { applyTextDiff, threeWayMerge } from "./text-diff";
+import { applyTextDiff, pieceBytes, threeWayMerge } from "./text-diff";
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
 type Item = { id: string; [k: string]: Json };
@@ -95,60 +95,78 @@ export function sameCanvas(a: string, b: string): boolean {
 	}
 }
 
+/**
+ * How applyCanvas groups its changes: `step` runs a group of them (as a transaction of its own, or
+ * as part of one already open), `text` changes a card's text.
+ */
+interface Steps {
+	step(run: () => void): void;
+	text(t: Y.Text, target: string): void;
+}
+
 function applyItems(
 	parent: Y.Map<unknown>,
 	mapKey: string,
 	orderKey: string,
 	base: Item[] | null,
 	next: Item[],
+	steps: Steps,
 ) {
-	const map = sub(parent, mapKey, () => new Y.Map<unknown>());
-	const order = sub(parent, orderKey, () => new Y.Array<string>());
+	let map!: Y.Map<unknown>;
+	let order!: Y.Array<string>;
+	steps.step(() => {
+		map = sub(parent, mapKey, () => new Y.Map<unknown>());
+		order = sub(parent, orderKey, () => new Y.Array<string>());
+	});
 	const baseById = new Map((base ?? []).map((i) => [i.id, i]));
 	const nextIds = new Set(next.map((i) => i.id));
 	// Removed since base (or, without a base, anything not in next).
 	const removed = base ? [...baseById.keys()].filter((id) => !nextIds.has(id)) : [...map.keys()].filter((id) => !nextIds.has(id));
-	for (const id of removed) map.delete(id);
-	for (const item of next) {
-		const b = baseById.get(item.id);
-		let m = map.get(item.id) as Y.Map<unknown> | undefined;
-		if (!m) {
-			m = new Y.Map<unknown>();
-			map.set(item.id, m);
-		}
-		const fields = new Set([...Object.keys(item), ...(b ? Object.keys(b) : [...m.keys()])]);
-		for (const k of fields) {
-			if (k === "id") continue;
-			const nv = item[k];
-			if (b && k in b && eq(b[k], nv)) continue; // unchanged locally: keep whatever the CRDT has
-			if (nv === undefined) {
-				m.delete(k);
-				continue;
+	steps.step(() => {
+		for (const id of removed) map.delete(id);
+	});
+	for (const item of next)
+		steps.step(() => {
+			const b = baseById.get(item.id);
+			let m = map.get(item.id) as Y.Map<unknown> | undefined;
+			if (!m) {
+				m = new Y.Map<unknown>();
+				map.set(item.id, m);
 			}
-			if (k === "text" && typeof nv === "string") {
-				let t = m.get(k);
-				if (!(t instanceof Y.Text)) {
-					t = new Y.Text();
-					m.set(k, t);
+			const fields = new Set([...Object.keys(item), ...(b ? Object.keys(b) : [...m.keys()])]);
+			for (const k of fields) {
+				if (k === "id") continue;
+				const nv = item[k];
+				if (b && k in b && eq(b[k], nv)) continue; // unchanged locally: keep whatever the CRDT has
+				if (nv === undefined) {
+					m.delete(k);
+					continue;
 				}
-				const bt = b && typeof b[k] === "string" ? (b[k] as string) : null;
-				// Merge our edit onto the card's current text, so a concurrent edit to the same card survives.
-				const target = bt !== null ? threeWayMerge(bt, nv, (t as Y.Text).toString()).text : nv;
-				applyTextDiff(t as Y.Text, target, null);
-				continue;
+				if (k === "text" && typeof nv === "string") {
+					let t = m.get(k);
+					if (!(t instanceof Y.Text)) {
+						t = new Y.Text();
+						m.set(k, t);
+					}
+					const bt = b && typeof b[k] === "string" ? (b[k] as string) : null;
+					// Merge our edit onto the card's current text, so a concurrent edit to the same card survives.
+					const target = bt !== null ? threeWayMerge(bt, nv, (t as Y.Text).toString()).text : nv;
+					steps.text(t as Y.Text, target);
+					continue;
+				}
+				if (!eq(m.get(k), nv)) m.set(k, nv);
 			}
-			if (!eq(m.get(k), nv)) m.set(k, nv);
-		}
-	}
+		});
 	// Order: follow next, keeping ids only the CRDT has (added elsewhere) where they were.
 	const want = next.map((i) => i.id);
 	const cur = order.toArray();
 	const keep = cur.filter((id) => map.has(id) && !nextIds.has(id));
 	const merged = [...want, ...keep];
-	if (!eq(cur, merged)) {
-		order.delete(0, order.length);
-		order.insert(0, merged);
-	}
+	if (!eq(cur, merged))
+		steps.step(() => {
+			order.delete(0, order.length);
+			order.insert(0, merged);
+		});
 }
 
 /**
@@ -166,12 +184,31 @@ export function applyCanvas(doc: Y.Doc, base: string | null, next: string, origi
 			b = null;
 		}
 	}
-	doc.transact(() => {
+	const apply = (steps: Steps) => {
 		const r = root(doc);
-		applyItems(r, "nodes", "nodeOrder", b?.nodes ?? null, n.nodes);
-		applyItems(r, "edges", "edgeOrder", b?.edges ?? null, n.edges);
-		const ex = sub(r, "extra", () => new Y.Map<Json>()) as Y.Map<Json>;
-		for (const [k, v] of Object.entries(n.extra)) if (!(b && eq(b.extra[k], v)) && !eq(ex.get(k), v)) ex.set(k, v);
-		for (const k of [...ex.keys()]) if (!(k in n.extra) && (!b || k in b.extra)) ex.delete(k);
-	}, origin);
+		applyItems(r, "nodes", "nodeOrder", b?.nodes ?? null, n.nodes, steps);
+		applyItems(r, "edges", "edgeOrder", b?.edges ?? null, n.edges, steps);
+		steps.step(() => {
+			const ex = sub(r, "extra", () => new Y.Map<Json>()) as Y.Map<Json>;
+			for (const [k, v] of Object.entries(n.extra)) if (!(b && eq(b.extra[k], v)) && !eq(ex.get(k), v)) ex.set(k, v);
+			for (const k of [...ex.keys()]) if (!(k in n.extra) && (!b || k in b.extra)) ex.delete(k);
+		});
+	};
+	// UTF-8 takes at most 3 bytes per UTF-16 unit: a canvas that surely fits changes in one transaction.
+	if (next.length * 3 <= pieceBytes()) {
+		doc.transact(() => apply({ step: (run) => run(), text: (t, target) => applyTextDiff(t, target) }), origin);
+		return;
+	}
+	// One that may not fit in a single push changes a node or edge at a time, and a card's long text
+	// in pieces (see applyTextDiff), so each transaction's update fits in a push.
+	let texts: (() => void)[] = [];
+	apply({
+		step(run) {
+			doc.transact(run, origin);
+			const later = texts;
+			texts = [];
+			for (const t of later) t();
+		},
+		text: (t, target) => texts.push(() => applyTextDiff(t, target, origin)),
+	});
 }
