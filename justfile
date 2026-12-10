@@ -36,8 +36,12 @@ gen:
 gen-check: gen
   git diff --exit-code -- server/internal/pb plugin/src/proto
 
-# Everything a change should pass before it lands: typecheck, lint and tests
-check: typecheck lint test
+# Fail if manifest.json at the root (what Obsidian's plugin directory reads) differs from plugin/manifest.json
+manifest-check:
+  @cmp -s manifest.json plugin/manifest.json || { echo "manifest.json differs from plugin/manifest.json; copy plugin/manifest.json over it" >&2; exit 1; }
+
+# Everything a change should pass before it lands: typecheck, lint, manifests and tests
+check: typecheck lint manifest-check test
 
 # Randomized multi-client simulation against the real server
 sim *args="--runs 5 --steps 200 --clients 4":
@@ -77,6 +81,7 @@ release version: (_release-preflight version) check
     esac
   done
   jq --arg v "$v" '.version = $v' plugin/manifest.json > plugin/manifest.json.tmp && mv plugin/manifest.json.tmp plugin/manifest.json
+  cp plugin/manifest.json manifest.json # the copy Obsidian's plugin directory reads
   jq --arg v "$v" '.version = $v' plugin/package.json > plugin/package.json.tmp && mv plugin/package.json.tmp plugin/package.json
   pnpm -C plugin build
   pnpm -C plugin build:recover
