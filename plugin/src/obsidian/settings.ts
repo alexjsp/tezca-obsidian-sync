@@ -61,6 +61,8 @@ export class TezcaSettingTab extends PluginSettingTab {
 				cls: "tezca-hero-note",
 				text: "Paste a claim link from your new server, an invite link, or a pairing link from another of your devices. Restore uses your recovery key.",
 			});
+			const setUp = body.createDiv({ cls: "tezca-hero-note", text: "Don't have a server yet? " });
+			setUp.createEl("a", { text: "Set one up", href: "https://github.com/alexjsp/tezca-obsidian-sync#getting-started" });
 			heading(containerEl, "Your profile");
 			this.profileRow(containerEl);
 			return;
