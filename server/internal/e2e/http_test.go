@@ -43,8 +43,8 @@ func TestPagesAndClaim(t *testing.T) {
 	if code, body, _ := get(t, e.srv.URL+"/"); code != 200 || !strings.Contains(body, "docker compose logs") {
 		t.Fatalf("landing: %d", code)
 	}
-	if code, _, _ := get(t, e.srv.URL+"/claim?code=wrong"); code != 404 {
-		t.Fatalf("claim wrong code: %d", code)
+	if code, body, _ := get(t, e.srv.URL+"/claim?code=wrong"); code != 404 || !strings.Contains(body, "This claim link isn't valid") || !strings.Contains(body, "server's log") {
+		t.Fatalf("claim wrong code: %d\n%s", code, body)
 	}
 	code, body, _ := get(t, e.srv.URL+"/claim?code="+claimCode)
 	wantLink := "obsidian://tezca?do=claim&amp;host=" + strings.ReplaceAll(strings.ReplaceAll(e.srv.URL, ":", "%3A"), "/", "%2F") + "&amp;code=" + claimCode
@@ -72,8 +72,8 @@ func TestPagesAndClaim(t *testing.T) {
 	}, nil, 0); code != 401 && code != 409 {
 		t.Fatalf("second claim: %d", code)
 	}
-	if code, _, _ := get(t, e.srv.URL+"/claim?code="+claimCode); code != 404 {
-		t.Fatalf("claim page after claim: %d", code)
+	if code, body, _ := get(t, e.srv.URL+"/claim?code="+claimCode); code != 404 || !strings.Contains(body, "This server has already been claimed") || !strings.Contains(body, "ask its admin for an invite link") || !strings.Contains(body, `href="/"`) {
+		t.Fatalf("claim page after claim: %d\n%s", code, body)
 	}
 	if code, _, _ := get(t, e.srv.URL+"/claim/qr.png?code="+claimCode); code != 404 {
 		t.Fatalf("qr after claim: %d", code)

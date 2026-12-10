@@ -192,6 +192,20 @@ var claimTmpl = template.Must(template.New("claim").Parse(`<!doctype html>
 document.getElementById("copy").addEventListener("click",async function(){var i=document.getElementById("link");try{await navigator.clipboard.writeText(i.value)}catch(e){i.select();document.execCommand("copy")}this.textContent="Copied";var s=document.getElementById("copied");s.textContent="Copied";var b=this;setTimeout(function(){b.textContent="Copy";s.textContent=""},1500)});
 </script></body></html>`))
 
+// claimGoneTmpl is what a claim link shows once the server is claimed, or with the wrong code.
+var claimGoneTmpl = template.Must(template.New("claim-gone").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark"><meta name="referrer" content="no-referrer">
+<title>{{.Name}}</title>` + iconLinks + `<style>` + pageCSS + `</style></head>
+<body><main><div class="card">
+<p class="brand"><img src="/icon.svg" alt="" width="28" height="28"><span>{{.Name}} · Tezca</span></p>
+{{if .Claimed}}<h1>This server has already been claimed</h1>
+<p class="sub">To use it, ask its admin for an invite link.</p>
+{{else}}<h1>This claim link isn't valid</h1>
+<p class="sub">Check the server's log for the current claim link.</p>
+{{end}}<p class="small muted" style="margin:0"><a href="/">About this server</a></p>
+</div></main></body></html>`))
+
 // inviteTmpl is the page host and share invite links open (protocol.md "Invite links"). The
 // invite itself is in the URL fragment, which never reaches the server: /invite.js reads it and
 // fills in the page, so the HTML is the same for every invite.
@@ -277,7 +291,14 @@ func (a *API) invitePage(w http.ResponseWriter, r *http.Request) {
 func (a *API) claimPage(w http.ResponseWriter, r *http.Request) {
 	code, ok := a.validClaimCode(r)
 	if !ok {
-		http.NotFound(w, r)
+		claimed, err := a.cfg.Store.Claimed(r.Context())
+		if err != nil {
+			a.fail(w, err)
+			return
+		}
+		setPageHeaders(w, cspInline)
+		w.WriteHeader(http.StatusNotFound)
+		claimGoneTmpl.Execute(w, map[string]any{"Name": a.cfg.Name, "Claimed": claimed})
 		return
 	}
 	setPageHeaders(w, cspInline)
