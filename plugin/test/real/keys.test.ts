@@ -1,7 +1,7 @@
 // Key trust (key-trust.ts): a host can't make clients encrypt with a key it chose.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { b64u, identityFromSeed, newSpaceKey, randomBytes, wrapKey } from "../../src/core/crypto";
-import { makeCommitment } from "../../src/core/key-trust";
+import { makeCommitment, makeOwnerRecord } from "../../src/core/key-trust";
 import { SpaceSync } from "../../src/core/space";
 import { eventually } from "../helpers";
 import { claimAdmin, inviteMember, startDevice, startServer, type Device, type RealServer } from "./server";
@@ -135,6 +135,66 @@ describe("committing rotated keys (real server)", () => {
 		devices.push(a2);
 		await eventually(() => a2.engine.shares.get(spaceId)?.space.currentEpoch() === epoch, 10_000, "Alex's device trusts the key it made");
 		await samWritesUnder(s, spaceId, epoch);
+	});
+});
+
+describe("owners promoted by an owner (real server)", () => {
+	/** Alex shares Team with editors Bob and Cat; all three devices have it open. */
+	async function team() {
+		const alex = await claimAdmin(server, "Alex");
+		const bob = await inviteMember(server, alex, "Bob");
+		const cat = await inviteMember(server, alex, "Cat");
+		const a = await startDevice(server, alex, "a");
+		const b = await startDevice(server, bob, "b");
+		const c = await startDevice(server, cat, "c");
+		devices.push(a, b, c);
+		await a.vault.userWrite("Team/x.md", "x");
+		await eventually(() => a.engine.mirror!.index.live().some((e) => e.path === "Team/x.md"), 5000, "imported");
+		const spaceId = await a.engine.shareFolder("Team", "Team");
+		await eventually(() => a.engine.shares.has(spaceId), 10_000, "mounted");
+		for (const d of [b, c]) {
+			const p = linkParams(await a.engine.createInvite(spaceId, "editor"))!;
+			await d.engine.joinShare(p.token!, p.k!, async () => "Team");
+			await eventually(() => d.engine.shares.has(spaceId), 10_000, `${d.user.name} joined`);
+		}
+		return { alex, bob, cat, a, b, c, spaceId };
+	}
+
+	it("a member's device trusts a key rotated by someone an owner it knew promoted", async () => {
+		const { bob, a, b, c, spaceId } = await team();
+		const cSpace = c.engine.shares.get(spaceId)!.space;
+		const epoch = cSpace.currentEpoch();
+		// Cat's device opened the share while Alex was its only owner: it trusts Bob as an owner
+		// only through Alex's signed record in the index.
+		await a.engine.setRole(spaceId, bob.id.signPk, "owner");
+		await eventually(() => cSpace.index.ydoc.getMap("owners").has(b64u(bob.id.signPk)), 10_000, "owner record reaches Cat");
+
+		await b.engine.rotateKey(spaceId);
+		await eventually(() => cSpace.currentEpoch() === epoch + 1, 10_000, "Cat trusts Bob's key");
+		expect(b64u(cSpace.keyFor(epoch + 1))).toBe(b64u(b.engine.shares.get(spaceId)!.space.keyFor(epoch + 1)));
+		await c.vault.userWrite("Team/from-cat.md", "under Bob's key");
+		await eventually(() => a.vault.files.get("Team/from-cat.md") === "under Bob's key", 10_000, "Cat's write reaches Alex");
+	});
+
+	it("ignores an owner record signed by someone who isn't an owner", async () => {
+		const { cat, a, c, spaceId } = await team();
+		const aSpace = a.engine.shares.get(spaceId)!.space;
+		const cSpace = c.engine.shares.get(spaceId)!.space;
+		const before = aSpace.currentEpoch();
+		// The host hands Alex a key it chose; Cat (an editor) promotes themself and commits to it.
+		const { epoch, evil } = inject(aSpace, a.user.id.boxPk);
+		const catPk = b64u(cat.id.signPk);
+		cSpace.index.ydoc.transact(() => {
+			cSpace.index.ydoc.getMap<string>("owners").set(catPk, JSON.stringify(makeOwnerRecord(cat.id, spaceId, catPk)));
+			cSpace.index.ydoc.getMap<string>("keys").set(String(epoch), JSON.stringify(makeCommitment(cat.id, spaceId, epoch, evil)));
+		}, "tezca-local");
+		await eventually(
+			() => aSpace.index.ydoc.getMap("owners").has(catPk) && aSpace.index.ydoc.getMap("keys").has(String(epoch)),
+			10_000,
+			"Cat's records reach Alex",
+		);
+		expect(aSpace.canEncrypt(epoch)).toBe(false);
+		expect(aSpace.currentEpoch()).toBe(before);
 	});
 });
 
