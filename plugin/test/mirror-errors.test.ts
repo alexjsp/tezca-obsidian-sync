@@ -1,6 +1,6 @@
 // A file that can't be read or written (a name the OS refuses, a locked file, a full disk) must not
 // stop the rest of the vault from syncing.
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryVault } from "../src/core/vault";
 import { converged, eventually, setupHost, startClient, type Client } from "./helpers";
 
@@ -77,5 +77,27 @@ describe("a file the vault can't read at startup", () => {
 		clients.push(b2);
 		expect(b2.engine.mirror!.isReady).toBe(true);
 		await eventually(() => vb.files.get("other.md") === "other, edited on A", 8000, "A's edit on B");
+	});
+});
+
+describe("failed mirror tasks", () => {
+	it("don't leave unhandled promise rejections", async () => {
+		const unhandled = vi.fn();
+		process.on("unhandledRejection", unhandled);
+		try {
+			const { host, id, spaceId } = await setupHost();
+			const va = new FailingVault();
+			const a = await startClient(host, id, spaceId, "A", va);
+			clients.push(a);
+			// Handling the create event fails (the file can't be read).
+			va.failRead.add("x.md");
+			await va.userWrite("x.md", "x");
+			await new Promise((r) => setTimeout(r, 50));
+			await a.engine.idle();
+			await new Promise((r) => setTimeout(r, 50));
+			expect(unhandled).not.toHaveBeenCalled();
+		} finally {
+			process.off("unhandledRejection", unhandled);
+		}
 	});
 });

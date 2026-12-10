@@ -1009,12 +1009,15 @@ export class DiskMirror {
 		}
 		const gone = ev.type === "delete" ? ev.path : ev.type === "rename" ? ev.oldPath : null;
 		if (gone) this.goingAway.set(gone, (this.goingAway.get(gone) ?? 0) + 1);
-		void this.enqueue(() => this.handleVaultEvent(ev)).finally(() => {
-			if (!gone) return;
-			const n = (this.goingAway.get(gone) ?? 1) - 1;
-			if (n > 0) this.goingAway.set(gone, n);
-			else this.goingAway.delete(gone);
-		});
+		// A failure is reported by the queue; this chain only needs to clean up after it.
+		void this.enqueue(() => this.handleVaultEvent(ev))
+			.catch(() => undefined)
+			.finally(() => {
+				if (!gone) return;
+				const n = (this.goingAway.get(gone) ?? 1) - 1;
+				if (n > 0) this.goingAway.set(gone, n);
+				else this.goingAway.delete(gone);
+			});
 	}
 
 	private async handleVaultEvent(ev: VaultEvent): Promise<void> {
