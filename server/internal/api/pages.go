@@ -114,6 +114,7 @@ ol.steps .d{color:var(--muted);font-size:.95rem}
 footer{color:var(--muted);font-size:.85rem;margin-top:24px;text-align:center;line-height:1.8}
 footer a{color:inherit}
 [hidden]{display:none!important}
+.sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 `
 
 // setupSteps is how someone without the plugin gets it (shared by the home and invite pages).
@@ -122,7 +123,7 @@ const setupSteps = `{{define "setup"}}<ol class="steps">
 <li><b>Install Obsidian</b><span class="d">Free for Mac, Windows, Linux, iPhone, iPad and Android: <a href="https://obsidian.md/download" rel="noopener noreferrer">obsidian.md/download</a>. Open or create a vault.</span></li>
 <li><b>Install the BRAT plugin</b><span class="d">In Obsidian, open <span class="ui">Settings → Community plugins</span>, turn community plugins on, then <span class="ui">Browse</span>, search for <span class="ui">BRAT</span>, install it and enable it.</span></li>
 <li><b>Add Tezca with BRAT</b><span class="d">In BRAT's settings choose <span class="ui">Add beta plugin</span> and enter <code>{{.Repo}}</code> (<a href="https://github.com/{{.Repo}}" rel="noopener noreferrer">GitHub</a>).</span></li>
-<li><b>Enable Tezca</b><span class="d">Turn on <span class="ui">Tezca</span> in <span class="ui">Settings → Community plugins</span>.</span></li>
+<li><b>Enable Tezca</b><span class="d">Turn on <span class="ui">Tezca Sync</span> in <span class="ui">Settings → Community plugins</span>.</span></li>
 </ol>{{end}}`
 
 var pages = template.Must(template.New("pages").Parse(setupSteps))
@@ -147,8 +148,8 @@ var landingTmpl = template.Must(template.Must(pages.Clone()).New("landing").Pars
 <div class="card">
 <h2>Using Tezca</h2>
 <div class="grid">
-<div><p><b>Add another device</b></p><p class="muted">On a device that's already connected, open <span class="ui">Settings → Tezca</span> and press <span class="ui">Pair device</span>. Scan the QR code with the new device (with the plugin installed), or open the link on it.</p></div>
-<div><p><b>Invite a person</b></p><p class="muted">Admins: open <span class="ui">Settings → Tezca</span> and press <span class="ui">Create invite</span>, then send the link. They get their own private synced vault on this server.</p></div>
+<div><p><b>Add another device</b></p><p class="muted">On a device that's already connected, open <span class="ui">Settings → Tezca Sync</span> and press <span class="ui">Pair device</span>. Scan the QR code with the new device (with the plugin installed), or open the link on it.</p></div>
+<div><p><b>Invite a person</b></p><p class="muted">Admins: open <span class="ui">Settings → Tezca Sync</span> and press <span class="ui">Create invite</span>, then send the link. They get their own private synced vault on this server.</p></div>
 <div><p><b>Share a folder</b></p><p class="muted">Right-click a folder and choose <span class="ui">Share folder…</span>, then create an invite and send the link. People without a Tezca server of their own join as guests: only the shared folder syncs.</p></div>
 </div>
 </div>
@@ -158,7 +159,7 @@ var landingTmpl = template.Must(template.Must(pages.Clone()).New("landing").Pars
 <p class="muted">Nobody has claimed this server yet. The first person to claim it becomes its admin.</p>
 <ol class="steps">
 <li><b>Set up the Tezca plugin</b><span class="d">On the device you'll use first: install Obsidian, then the BRAT plugin, and add <code>{{.Repo}}</code> in BRAT (<a href="https://github.com/{{.Repo}}" rel="noopener noreferrer">GitHub</a>). Enable Tezca.</span></li>
-<li><b>Find the claim link</b><span class="d">It's in the server's log. With Docker Compose run <code>docker compose logs tezca</code> and look for the line starting with <code>Claim this server</code>.</span></li>
+<li><b>Find the claim link</b><span class="d">It's in the server's log. On Unraid, click the Tezca icon and choose <span class="ui">Logs</span>; with Docker, run <code>docker logs tezca</code>; with Docker Compose, run <code>docker compose logs tezca</code>. Look for the line starting with <code>Claim this server</code>.</span></li>
 <li><b>Open the claim link</b><span class="d">Open it in a browser and press <span class="ui">Open in Obsidian</span>, or scan its QR code with your phone.</span></li>
 <li><b>Save your recovery key</b><span class="d">The plugin shows a recovery key (TZCA-…). Save it in your password manager or write it down: it's the only way back in if you lose every device.</span></li>
 </ol>
@@ -182,12 +183,13 @@ var claimTmpl = template.Must(template.New("claim").Parse(`<!doctype html>
 </ol>
 <p class="center"><a class="btn" href="{{.Link}}">Open in Obsidian</a></p>
 <img class="qr" src="{{.QR}}" alt="QR code for the claim link" width="240" height="240">
-<p class="sub center" style="margin-bottom:0">Or copy the link, then in Obsidian open <i>Settings → Tezca</i>, press <i>Paste link</i> and paste it:</p>
+<p class="sub center" style="margin-bottom:0">Or copy the link, then in Obsidian open <span class="ui">Settings → Tezca Sync</span>, press <span class="ui">Paste link</span> and paste it:</p>
 <div class="row"><input id="link" readonly value="{{.Link}}" aria-label="Claim link"><button class="btn secondary" id="copy" type="button">Copy</button></div>
+<span class="sr" id="copied" role="status" aria-live="polite"></span>
 <p class="sub" style="margin-top:20px;font-size:.85rem">Anyone with this link can claim the server until you do. After it's claimed, this page stops working.</p>
 </div></main>
 <script>
-document.getElementById("copy").addEventListener("click",async function(){var i=document.getElementById("link");try{await navigator.clipboard.writeText(i.value)}catch(e){i.select();document.execCommand("copy")}this.textContent="Copied";var b=this;setTimeout(function(){b.textContent="Copy"},1500)});
+document.getElementById("copy").addEventListener("click",async function(){var i=document.getElementById("link");try{await navigator.clipboard.writeText(i.value)}catch(e){i.select();document.execCommand("copy")}this.textContent="Copied";var s=document.getElementById("copied");s.textContent="Copied";var b=this;setTimeout(function(){b.textContent="Copy";s.textContent=""},1500)});
 </script></body></html>`))
 
 // inviteTmpl is the page host and share invite links open (protocol.md "Invite links"). The
@@ -234,8 +236,9 @@ var inviteTmpl = template.Must(template.Must(pages.Clone()).New("invite").Parse(
 </div>
 <div class="card" data-ok hidden>
 <h2>Button not working?</h2>
-<p class="muted">Copy the link. If Tezca isn't set up on your device yet, open <span class="ui">Settings → Tezca</span> in Obsidian, press <span class="ui">Paste link</span> and paste it.</p>
+<p class="muted">Copy the link. If Tezca isn't set up on your device yet, open <span class="ui">Settings → Tezca Sync</span> in Obsidian, press <span class="ui">Paste link</span> and paste it.</p>
 <div class="row"><input id="link" readonly aria-label="Invite link for Obsidian"><button class="btn secondary" id="copy" type="button">Copy</button></div>
+<span class="sr" id="copied" role="status" aria-live="polite"></span>
 </div>
 <footer>Tezca is end-to-end encrypted: this server can't read your notes. <a href="/">About this server</a></footer>
 </main></body></html>`))

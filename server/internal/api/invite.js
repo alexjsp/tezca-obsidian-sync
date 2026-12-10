@@ -67,8 +67,10 @@
 	function copy(text, button) {
 		var done = function () {
 			button.textContent = "Copied";
+			$("copied").textContent = "Copied"; // announced by screen readers
 			setTimeout(function () {
 				button.textContent = "Copy";
+				$("copied").textContent = "";
 			}, 1500);
 		};
 		var fallback = function () {
