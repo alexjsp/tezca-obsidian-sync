@@ -26,7 +26,10 @@ just install-plugin ~/path/to/vault
 ## Tests
 
 ```sh
+just check         # typecheck + lint + test: what a change should pass before it lands
 just test          # plugin tests (incl. against the real server) and Go tests with -race
+just typecheck     # tsc --noEmit for plugin/, sim/ and e2e/
+just lint          # gofmt and go vet for server/
 just sim           # randomized multi-client simulation against the real server
 just e2e [filter]  # real Obsidian windows; slow and takes over the screen (see e2e/README.md)
 ```
@@ -39,7 +42,7 @@ just e2e [filter]  # real Obsidian windows; slow and takes over the screen (see 
 just release 0.3.3
 ```
 
-This runs the tests, bumps the plugin version, builds, commits, pushes and creates the GitHub release (BRAT installs from it). Publishing the release also builds the server image for amd64 and arm64 and pushes it to `ghcr.io/alexjsp/tezca-server` (`.github/workflows/docker.yml`). The first time, make the package public in GitHub (**Packages → tezca-server → Package settings → Change visibility**) so Unraid and Docker can pull it without logging in.
+This runs `just check`, bumps the plugin version, builds, commits, pushes and creates the GitHub release (BRAT installs from it). Publishing the release also builds the server image for amd64 and arm64 and pushes it to `ghcr.io/alexjsp/tezca-server` (`.github/workflows/docker.yml`). The first time, make the package public in GitHub (**Packages → tezca-server → Package settings → Change visibility**) so Unraid and Docker can pull it without logging in.
 
 ## Deploying your own build to Unraid
 

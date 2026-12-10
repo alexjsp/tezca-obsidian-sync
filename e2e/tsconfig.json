@@ -20,7 +20,6 @@
     "allowImportingTsExtensions": true
   },
   "include": [
-    "wdio.conf.mts",
     "specs",
     "support"
   ]
