@@ -1,6 +1,9 @@
 default:
   @just --list
 
+# Machine-specific recipes, if this checkout has any (gitignored)
+import? "local.just"
+
 # Install workspace dependencies
 install:
   pnpm install

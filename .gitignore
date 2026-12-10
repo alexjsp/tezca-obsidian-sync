@@ -9,3 +9,6 @@ server/data/
 .DS_Store
 sim/.runs/
 .env
+
+# Machine-specific recipes (see local.just)
+local.just
