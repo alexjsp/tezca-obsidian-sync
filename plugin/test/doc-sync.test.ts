@@ -3,8 +3,8 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type { Ack, Snapshot, SyncDone, Updates } from "../src/proto/tezca/v1/sync_pb";
-import { ad, bytesEqual, identityFromSeed, newSpaceKey, randomBytes, seal, sigMsg, sign, type Identity } from "../src/core/crypto";
-import { DocSync } from "../src/core/doc-sync";
+import { ad, bytesEqual, identityFromSeed, newSpaceKey, open, randomBytes, seal, sigMsg, sign, type Identity } from "../src/core/crypto";
+import { DocSync, limits } from "../src/core/doc-sync";
 import type { SpaceContext } from "../src/core/space";
 import { MemoryStore } from "../src/core/store";
 
@@ -255,5 +255,48 @@ describe("doc persistence", () => {
 		expect(again.lastSeq).toBe(2n);
 		await again.close();
 		expect(writes).toBe(3);
+	});
+});
+
+describe("DocSync pushes", () => {
+	it("sends a long offline session's edits, now and after a restart, in pushes the host accepts", async () => {
+		const was = limits.maxUpdateBytes;
+		limits.maxUpdateBytes = 8 * 1024;
+		try {
+			const me = identityFromSeed(randomBytes(32));
+			const f = fakeSpace(me);
+			const k0 = newSpaceKey();
+			f.keys.set(0, k0);
+			f.trusted.add(0);
+			const pushed = () => f.sent.filter((m) => m.case === "pushUpdate").map((m) => m.value as { payload: Uint8Array });
+			const replay = () => {
+				const d = new Y.Doc();
+				for (const p of pushed()) Y.applyUpdate(d, open(k0, p.payload, ad.update(SPACE, DOC, 0)));
+				return d.getText("t").toString();
+			};
+			const want = Array.from({ length: 10 }, (_, i) => `${i}`.repeat(3000)).join("");
+
+			// Offline: ten edits of ~3 KiB each, ~30 KiB in all.
+			const doc = new DocSync(f.ctx, DOC);
+			for (let i = 0; i < 10; i++) doc.ydoc.getText("t").insert(i * 3000, `${i}`.repeat(3000));
+			await doc.save();
+			doc.connect();
+			expect(pushed().length).toBeGreaterThan(1);
+			for (const p of pushed()) expect(p.payload.length).toBeLessThanOrEqual(limits.maxUpdateBytes);
+			expect(replay()).toBe(want);
+			await doc.close();
+
+			// The same backlog, loaded from what was saved.
+			f.sent.length = 0;
+			const again = new DocSync(f.ctx, DOC);
+			await again.load();
+			again.connect();
+			expect(pushed().length).toBeGreaterThan(1);
+			for (const p of pushed()) expect(p.payload.length).toBeLessThanOrEqual(limits.maxUpdateBytes);
+			expect(replay()).toBe(want);
+			await again.close();
+		} finally {
+			limits.maxUpdateBytes = was;
+		}
 	});
 });

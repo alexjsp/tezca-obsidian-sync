@@ -256,6 +256,8 @@ export function unwrapKey(wrapped: Uint8Array, id: Identity): Uint8Array {
 }
 
 const NONCE = 24;
+/** Bytes seal() adds to its plaintext (nonce and tag). */
+export const SEAL_OVERHEAD = NONCE + 16;
 
 export function seal(key: Uint8Array, plaintext: Uint8Array, ad: Uint8Array): Uint8Array {
 	const nonce = randomBytes(NONCE);

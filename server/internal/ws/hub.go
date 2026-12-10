@@ -36,7 +36,7 @@ import (
 // Protocol limits.
 const (
 	ProtocolVersion  = 1
-	MaxUpdate        = 4 << 20
+	MaxUpdate        = 4 << 20 // clients split pushes to fit: limits.maxUpdateBytes in plugin/src/core/doc-sync.ts
 	MaxSnapshot      = 16 << 20
 	MaxAwareness     = 64 << 10
 	MaxMeta          = 64 << 10

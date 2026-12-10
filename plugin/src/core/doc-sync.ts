@@ -2,7 +2,7 @@
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from "y-protocols/awareness";
 import type { AwarenessOut, Snapshot, SyncDone, Updates, Ack, SnapshotAck } from "../proto/tezca/v1/sync_pb";
-import { ad, open, seal, sigMsg, sign, verify, b64u } from "./crypto";
+import { ad, open, seal, sigMsg, sign, verify, b64u, SEAL_OVERHEAD } from "./crypto";
 import type { SpaceContext } from "./space";
 import type { DocRecord } from "./store";
 import { Emitter, log } from "./util";
@@ -13,6 +13,44 @@ const AWARENESS_REMOTE = "tezca-remote-awareness";
 
 /** Client-side compaction thresholds (see protocol.md). Mutable for tests. */
 export const compaction = { updates: 500, bytes: 1024 * 1024 };
+
+/**
+ * Largest PushUpdate payload a host accepts (protocol.md "Writes"; MaxUpdate in
+ * server/internal/ws/hub.go). Mutable for tests.
+ */
+export const limits = { maxUpdateBytes: 4 * 1024 * 1024 };
+
+/**
+ * Group updates, in order, so each group merges into one update that fits in a PushUpdate.
+ * An update over the limit on its own gets a group of its own (the host will refuse it).
+ */
+export function packUpdates<T>(items: T[], bytesOf: (t: T) => Uint8Array): { items: T[]; merged: Uint8Array }[] {
+	const budget = limits.maxUpdateBytes - SEAL_OVERHEAD;
+	const out: { items: T[]; merged: Uint8Array }[] = [];
+	const emit = (group: T[]) => {
+		if (!group.length) return;
+		const merged = group.length === 1 ? bytesOf(group[0]) : Y.mergeUpdates(group.map(bytesOf));
+		if (merged.length <= budget || group.length === 1) return void out.push({ items: group, merged });
+		// Merging made it bigger than its parts suggested: split it.
+		const mid = group.length >> 1;
+		emit(group.slice(0, mid));
+		emit(group.slice(mid));
+	};
+	let group: T[] = [];
+	let size = 0;
+	for (const it of items) {
+		const n = bytesOf(it).length;
+		if (group.length && size + n > budget) {
+			emit(group);
+			group = [];
+			size = 0;
+		}
+		group.push(it);
+		size += n;
+	}
+	emit(group);
+	return out;
+}
 
 /**
  * Version snapshots (protocol.md "History"): after local edits, once the doc has been quiet for
@@ -373,17 +411,26 @@ export class DocSync {
 		// The space has a newer key we don't trust yet: the host would refuse this. Retried once
 		// that key is trusted, rather than every second meanwhile.
 		if (this.ctx.epochBehind()) return;
-		const merged = unsent.length === 1 ? unsent[0].update : Y.mergeUpdates(unsent.map((p) => p.update));
-		const payload = seal(this.ctx.keyFor(epoch), merged, ad.update(this.ctx.spaceId, this.docId, epoch));
-		const sig = sign(this.ctx.identity, sigMsg.update(this.ctx.spaceId, this.docId, epoch, payload));
-		const ref = this.ctx.allocRef(this);
-		const ok = this.ctx.conn.send({
-			case: "pushUpdate",
-			value: { ref, spaceId: this.ctx.spaceId, docId: this.docId, epoch, payload, sig },
+		// Each push holds as many unsent updates as fit under the host's limit (a long offline
+		// session can add up to more than one push takes). Sent entries collapse into one pending
+		// record per push, so acks map 1:1.
+		const collapsed = new Map<PendingEntry, PendingEntry | null>();
+		for (const { items, merged } of packUpdates(unsent, (p) => p.update)) {
+			const payload = seal(this.ctx.keyFor(epoch), merged, ad.update(this.ctx.spaceId, this.docId, epoch));
+			const sig = sign(this.ctx.identity, sigMsg.update(this.ctx.spaceId, this.docId, epoch, payload));
+			const ref = this.ctx.allocRef(this);
+			const ok = this.ctx.conn.send({
+				case: "pushUpdate",
+				value: { ref, spaceId: this.ctx.spaceId, docId: this.docId, epoch, payload, sig },
+			});
+			if (!ok) break;
+			items.forEach((p, i) => collapsed.set(p, i === 0 ? { update: merged, ref } : null));
+		}
+		if (!collapsed.size) return;
+		this.pending = this.pending.flatMap((p) => {
+			const c = collapsed.get(p);
+			return c === undefined ? [p] : c ? [c] : [];
 		});
-		if (!ok) return;
-		// Collapse sent entries into one pending record so acks map 1:1.
-		this.pending = [...this.pending.filter((p) => p.ref !== null), { update: merged, ref }];
 	}
 
 	private scheduleVersion() {
@@ -489,7 +536,8 @@ export class DocSync {
 			state: Y.encodeStateAsUpdate(this.ydoc),
 			lastSeq: this.lastSeq.toString(),
 			maxEpoch: this.maxEpoch,
-			pending: this.pending.length ? [Y.mergeUpdates(this.pending.map((p) => p.update))] : [],
+			// Kept in pieces that each fit in a push (see flushPending).
+			pending: packUpdates(this.pending, (p) => p.update).map((g) => g.merged),
 		};
 		try {
 			await this.ctx.store.putDoc(this.key, rec);

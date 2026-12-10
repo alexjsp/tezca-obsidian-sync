@@ -248,6 +248,8 @@ lock, sends the backlog, and registers the subscriber atomically.
   doc's *other* subscribers, and sends `DocHeads{full:false}` to the space's subscribers.
 - Order on the sender's connection: the Ack is sent after any earlier live updates for that doc,
   so the sender sees seqs in order.
+- Clients keep each payload under the limit: a backlog of unsent updates (a long offline session)
+  goes out in several pushes, merged up to the limit each.
 
 `PutSnapshot{ref, space_id, doc_id, base_seq, epoch, payload, sig}`:
 - Same role, epoch and signature checks, with `≤ 16 MiB`.
