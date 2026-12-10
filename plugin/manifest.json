@@ -3,7 +3,8 @@
   "name": "Tezca Sync",
   "version": "0.5.0",
   "minAppVersion": "1.8.0",
-  "description": "Live, end-to-end encrypted, self-hosted sync with real-time collaboration.",
-  "author": "Tezca",
+  "description": "Sync your vault live through your own server, end-to-end encrypted, and edit shared folders together with live cursors.",
+  "author": "Alex Stevenson-Price",
+  "authorUrl": "https://github.com/alexjsp",
   "isDesktopOnly": false
 }
