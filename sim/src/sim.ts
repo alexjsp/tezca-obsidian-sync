@@ -258,6 +258,12 @@ async function run(seed: number, nClients: number, steps: number, bin: string): 
 		const folders = SHARES ? ["", "a/", "s/", "s/x/"] : ["", "a/", "a/b/", "c/"];
 		const mdFiles = (c: SimClient) => [...c.vault.files.keys()].filter((p) => p.endsWith(".md") && !p.includes("(conflict"));
 		const binFiles = (c: SimClient) => [...c.vault.files.keys()].filter((p) => !p.endsWith(".md") && !p.includes("(conflict"));
+		// Notes and canvases are always text in the vault; a missing or binary entry is a sim bug.
+		const textAt = (c: SimClient, p: string): string => {
+			const v = c.vault.files.get(p);
+			if (typeof v !== "string") throw new Error(`expected text at ${p}`);
+			return v;
+		};
 		const randomBlob = (label: string) => {
 			const b = new Uint8Array(64 + Math.floor(rnd() * 4000));
 			for (let i = 0; i < b.length; i++) b[i] = Math.floor(rnd() * 256);
@@ -284,7 +290,7 @@ async function run(seed: number, nClients: number, steps: number, bin: string): 
 						op = `create canvas ${p}`;
 					} else {
 						const p = pick(canvases);
-						const cur = parseCanvas(c.vault.files.get(p) as string);
+						const cur = parseCanvas(textAt(c, p));
 						if (rnd() < 0.6 || !cur.nodes.length) {
 							const t = `c${tok++}`;
 							const lin = typeof cur.extra.lineage === "string" ? cur.extra.lineage : null;
@@ -331,7 +337,7 @@ async function run(seed: number, nClients: number, steps: number, bin: string): 
 					op = `create ${p}`;
 				} else if (r < 0.6) {
 					const p = pick(files);
-					const cur = c.vault.files.get(p)!;
+					const cur = textAt(c, p);
 					const lin = lineageOf(cur);
 					const t = `t${tok++}`;
 					if (lin) tokens.set(t, lin);
@@ -339,7 +345,7 @@ async function run(seed: number, nClients: number, steps: number, bin: string): 
 					op = `append ${p} ${t}`;
 				} else if (r < 0.7) {
 					const p = pick(files);
-					const cur = c.vault.files.get(p)!;
+					const cur = textAt(c, p);
 					const lines = cur.split("\n");
 					if (lines.length > 3) {
 						const i = 1 + Math.floor(rnd() * (lines.length - 2));
@@ -352,14 +358,14 @@ async function run(seed: number, nClients: number, steps: number, bin: string): 
 					const to = `${pick(folders)}renamed-${step}.md`;
 					// Moving into/out of a shared folder is copy + delete for the side it left (by design).
 					if (SHARES && p.startsWith("s/") !== to.startsWith("s/")) {
-						const lin = lineageOf(c.vault.files.get(p) as string);
+						const lin = lineageOf(textAt(c, p));
 						if (lin) deletedLineages.add(lin);
 					}
 					if (!c.vault.files.has(to)) await c.vault.rename(p, to);
 					op = `rename ${p} → ${to}`;
 				} else if (r < 0.8) {
 					const p = pick(files);
-					const lin = lineageOf(c.vault.files.get(p) as string);
+					const lin = lineageOf(textAt(c, p));
 					if (lin) deletedLineages.add(lin);
 					await c.vault.remove(p);
 					op = `delete ${p} (lineage ${lin ?? "none"})`;
@@ -376,9 +382,10 @@ async function run(seed: number, nClients: number, steps: number, bin: string): 
 					if (fs.length) {
 						const p = pick(fs);
 						const t = `t${tok++}`;
-						const lin = lineageOf(c.vault.files.get(p));
+						const cur = textAt(c, p);
+						const lin = lineageOf(cur);
 						if (lin) tokens.set(t, lin);
-						c.vault.files.set(p, c.vault.files.get(p)! + `${t}\n`);
+						c.vault.files.set(p, cur + `${t}\n`);
 					}
 					await startEngine(c, server.url);
 					op = "restart with offline edit";
