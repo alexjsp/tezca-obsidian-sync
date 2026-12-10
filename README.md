@@ -28,11 +28,7 @@ docker run -d --name tezca --restart unless-stopped \
 
 Phones and tablets need **HTTPS**. Put the server behind your reverse proxy (Nginx Proxy Manager, Caddy, Traefik…) with WebSockets allowed, or use Tailscale or a Cloudflare Tunnel. [deploy/README.md](deploy/README.md) has ready-made setups for each.
 
-### 2. Claim it
-
-Open your server's address in a browser. While nobody has claimed it, the container's log shows a **claim link**: whoever opens it first becomes the server's admin, so do this straight away. On Unraid, click the Tezca icon and choose **Logs**; with Docker, run `docker logs tezca`.
-
-### 3. Install the plugin
+### 2. Install the plugin
 
 Tezca isn't in Obsidian's plugin directory yet, so it installs through BRAT:
 
@@ -42,9 +38,15 @@ Tezca isn't in Obsidian's plugin directory yet, so it installs through BRAT:
 
 This works on iPhone, iPad and Android too.
 
-### 4. Connect your vault
+### 3. Claim your server
 
-Open the claim link on the device with your vault and press **Open in Obsidian**, or copy it into **Settings → Tezca Sync → Paste link**. Tezca shows your **recovery key** (`TZCA-…`): the only way back in if you lose all your devices. Save it in your password manager, or write it down.
+While nobody has claimed the server, its container's log shows a **claim link**. On Unraid, click the Tezca icon and choose **Logs**; with Docker, run `docker logs tezca`.
+
+Open the claim link on the device with your vault and press **Open in Obsidian** (or copy it into **Settings → Tezca Sync → Paste link**). That makes you the server's admin and connects your vault. Anyone with the link can claim the server until you do, so claim it before you share its address.
+
+### 4. Save your recovery key
+
+Tezca then shows your **recovery key** (`TZCA-…`): the only way back in if you lose all your devices. Save it in your password manager, or write it down. You can see it again in **Settings → Tezca Sync → Recovery key**.
 
 ### 5. Add your other devices
 
