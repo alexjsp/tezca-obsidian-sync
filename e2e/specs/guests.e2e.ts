@@ -72,7 +72,7 @@ describe("guests and cross-host shares", function () {
 		const link = await carol.takeLink("Pair another device");
 		await carol.closeSettings();
 		await pasteSetupLink(carol2, link);
-		await carol2.waitForFile("Club/Rules.md", "1. Be nice.\n");
+		await carol2.waitForFile("Club/Rules.md", "1. Be nice.\n2. Bring snacks.\n");
 		assert.deepEqual(await carol2.modalTitles(), [], "nothing to choose for a guest");
 		assert.equal(await carol2.exec(({ plugins }) => plugins.tezcaSync.engine?.isProfile), true);
 		assert.equal(carol2.exists("Carol's diary.md"), false);
