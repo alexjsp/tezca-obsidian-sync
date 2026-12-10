@@ -1,5 +1,7 @@
 # Tezca Obsidian Sync — build plan
 
+This is the build log and design record, kept as written at each step, so parts of it are out of date. The [README](../README.md) describes how Tezca works now, and [protocol.md](protocol.md) is the current reference.
+
 Agreed 2026-11-23. Background and prior art: [research.md](research.md).
 
 ## Goals
@@ -21,9 +23,9 @@ Agreed 2026-11-23. Background and prior art: [research.md](research.md).
 | Decision | Choice |
 |---|---|
 | Identity | Ed25519 signing + X25519 box keypair per user. A host account is keyed by public key. |
-| Crypto | libsodium.js (plugin) / `x/crypto` + `nacl` (Go). XChaCha20-Poly1305 for content, sealed boxes to wrap space keys, Argon2id for the recovery kit. |
+| Crypto | libsodium.js (plugin) / `x/crypto` + `nacl` (Go). XChaCha20-Poly1305 for content, sealed boxes to wrap space keys. |
 | New devices | QR / `obsidian://` setup link from an existing device. The keypair is transferred encrypted via the host. |
-| Recovery | A 24-word recovery phrase / downloadable kit, shown at first setup. |
+| Recovery | A recovery key (`TZCA-…`, the identity seed in Base32 with a checksum), shown at first setup. (First built as a 24-word BIP-39 phrase, which is still accepted.) |
 | Host access | The first person to claim a host is admin. The admin invites **members** (who get a personal vault + can create shares). **Guests** can access only the spaces they're invited to. |
 | Hostless users | Allowed. A guest's encrypted profile doc (mount list, display name) lives on the first host that invited them, and pairing relays through it. The admin can cap guest storage. |
 
@@ -137,7 +139,7 @@ S→C Error{code: unauthorized|update_required|epoch_stale|…}
 
 ## Open details to settle during build (not blockers)
 - Exact compaction thresholds and retention defaults. Memory policy for unloading idle docs on mobile.
-- Recovery kit format (BIP39 words vs a printed key file).
+- Recovery kit format (BIP39 words vs a printed key file). Settled: a `TZCA-…` recovery key.
 - Cross-space moves (into or out of a share) as copy + tombstone, with a UX warning.
 - Name, plugin ID, and licence.
 
@@ -312,7 +314,8 @@ on rerun (each ≤ 1 in 4 on its seed):
 Next steps there: rerun those seeds with `TEZCA_TRACE`-style logging (the approach used throughout) until they
 reproduce.
 
-The server for M3–M5 isn't deployed and no plugin release has been made since 0.2.0.
+At this point the server for M3–M5 wasn't deployed and no plugin release had been made since 0.2.0.
+Releases have resumed since (0.5.0 by 2026-12-03).
 
 ## E2E suite in real Obsidian (2026-11-24)
 
