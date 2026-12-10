@@ -510,7 +510,10 @@ export class SyncEngine {
 			// A move across a shared folder's edge is a copy into the destination plus a delete from the source.
 			const from = this.mounts.containing(e.oldPath);
 			const to = this.mounts.containing(e.path);
-			if (from?.spaceId !== to?.spaceId) {
+			// (A folder moved to exactly a mount's path is its folder following a move made on another
+			// device, see followMount: nothing moved into the shared folder.)
+			const following = e.kind === "folder" && !from && to?.path === e.path;
+			if (from?.spaceId !== to?.spaceId && !following) {
 				const what = e.kind === "folder" ? "folder" : "file";
 				this.notices.emit({
 					kind: "preserved",
