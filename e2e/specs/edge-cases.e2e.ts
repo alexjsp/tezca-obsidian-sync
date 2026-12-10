@@ -240,6 +240,8 @@ describe("edge cases", function () {
 				for (const row of document.querySelectorAll(".setting-item"))
 					if (names.includes(row.querySelector(".setting-item-name")?.textContent ?? "")) (row.querySelector(".checkbox-container") as HTMLElement).click();
 			}, names);
+			// Turning plugin code on asks first.
+			if (on) await mac.confirm("Sync community plugin code?", "Sync plugin code");
 			await mac.closeSettings();
 			await mac.waitSynced(60_000);
 			const errors = (await mac.noticesSeen()).filter((n) => /IDBDatabase|could not start|InvalidStateError/.test(n));

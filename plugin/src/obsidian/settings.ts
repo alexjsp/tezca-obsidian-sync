@@ -229,7 +229,7 @@ export class TezcaSettingTab extends PluginSettingTab {
 				["appearance", "Appearance", "Theme, themes and CSS snippets."],
 				["hotkeys", "Hotkeys", "Custom keyboard shortcuts."],
 				["plugins", "Community plugin list and settings", "Which plugins are on, and each plugin's settings."],
-				["pluginCode", "Community plugin code", "The plugins themselves, so one installed here appears on your other devices."],
+				["pluginCode", "Community plugin code", "The plugins themselves, so one installed on one of your devices is installed on the others too. Off by default: it runs code that came from your other devices."],
 			];
 			for (const [key, name, desc] of cats)
 				new Setting(containerEl)
@@ -237,6 +237,19 @@ export class TezcaSettingTab extends PluginSettingTab {
 					.setDesc(desc)
 					.addToggle((t) =>
 						t.setValue(p.settings.configSync[key]).onChange(async (v) => {
+							if (p.settings.configSync[key] === v) return;
+							if (key === "pluginCode" && v) {
+								const ok = await confirm(
+									this.app,
+									"Sync community plugin code?",
+									"The code of community plugins installed or updated on your other devices that sync plugin code is copied to this device, where Obsidian runs the ones that are turned on. Plugins installed here are copied to them too. Only turn this on if you trust every device that syncs this vault.",
+									"Sync plugin code",
+								);
+								if (!ok) {
+									t.setValue(false);
+									return;
+								}
+							}
 							p.settings.configSync[key] = v;
 							await p.saveSettings();
 							await p.startEngine(); // re-scan with the new selection

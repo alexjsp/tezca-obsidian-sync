@@ -23,6 +23,11 @@ describe("settingsFrom", () => {
 		expect(settingsFrom({ installRecommendedPlugins: true }).installRecommendedPlugins).toBe(true);
 	});
 
+	it("syncs plugin code only on a device that turned it on", () => {
+		expect(settingsFrom({ configSync: { plugins: true } }).configSync.pluginCode).toBe(false);
+		expect(settingsFrom({ configSync: { pluginCode: true } }).configSync.pluginCode).toBe(true);
+	});
+
 	it("fills in settings-sync categories added since the data was saved", () => {
 		const s = settingsFrom({ configSync: { core: true } });
 		expect(s.configSync).toEqual({ ...DEFAULT_SETTINGS.configSync, core: true });

@@ -279,6 +279,7 @@ module.exports = class extends Plugin {
 				for (const d of [mac, phone]) {
 					await d.openSettings();
 					await d.setToggle("Community plugin code", true);
+					await d.confirm("Sync community plugin code?", "Sync plugin code");
 					await d.closeSettings();
 					await d.waitSynced();
 				}
