@@ -49,13 +49,13 @@ export interface RealServer {
 	stop(): Promise<void>;
 }
 
-export async function startServer(): Promise<RealServer> {
+export async function startServer(env: Record<string, string> = {}): Promise<RealServer> {
 	const bin = buildServer();
 	const port = await freePort();
 	const dir = mkdtempSync(join(tmpdir(), "tezca-test-"));
 	const url = `http://127.0.0.1:${port}`;
 	const proc: ChildProcess = spawn(bin, [], {
-		env: { ...process.env, TEZCA_DATA_DIR: dir, TEZCA_LISTEN: `127.0.0.1:${port}`, TEZCA_CLAIM_CODE: "testcode", TEZCA_PUBLIC_URL: url },
+		env: { ...process.env, TEZCA_DATA_DIR: dir, TEZCA_LISTEN: `127.0.0.1:${port}`, TEZCA_CLAIM_CODE: "testcode", TEZCA_PUBLIC_URL: url, ...env },
 		stdio: process.env.TEZCA_TEST_VERBOSE ? "inherit" : "ignore",
 	});
 	for (let i = 0; i < 200; i++) {

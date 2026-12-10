@@ -454,6 +454,7 @@ export default class TezcaPlugin extends Plugin {
 		});
 		let lastConfigNotice = 0;
 		engine.sharesChanged.on(() => this.editors.refreshAccess());
+		engine.docReplaced.on((doc) => this.editors.rebindDoc(doc));
 		engine.profileChanged.on(() => this.adoptProfile());
 		// An admin can change this account's role; the host then reconnects us with the new one.
 		const syncRole = (ok: AuthOk) => {

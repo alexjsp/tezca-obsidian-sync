@@ -45,6 +45,7 @@ function fakeSpace(me: Identity): Fake {
 		epochAllowed: (_d: string, e: number, s: bigint) => f.allowed(e, s),
 		epochBehind: () => false,
 		canWrite: () => true,
+		writesHeld: () => false,
 		isWriter: (pk: Uint8Array) => writers.some((w) => bytesEqual(w.signPk, pk)),
 		allocRef: () => ++ref,
 		noteSaved() {},

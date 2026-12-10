@@ -51,6 +51,12 @@ export class MockHost {
 	maxBlobBytes = 8 * 1024 * 1024;
 	/** Count of blob PUTs that stored new bytes (for dedup assertions). */
 	blobPuts = 0;
+	/** Largest PushUpdate payload accepted (protocol.md "Writes": 4 MiB). */
+	maxUpdateBytes = 4 * 1024 * 1024;
+	/** Users (b64u sign keys) over their guest storage quota: their pushes are refused. */
+	overQuota = new Set<string>();
+	/** Payload size of every PushUpdate received, by doc id. */
+	pushSizes = new Map<string, number[]>();
 
 	/** An HttpFn serving the blob endpoints and /api/info (protocol.md "HTTP API"). */
 	get http(): HttpFn {
@@ -298,10 +304,13 @@ export class MockConn {
 			}
 			case "pushUpdate": {
 				const v = m.value;
+				h.pushSizes.set(v.docId, [...(h.pushSizes.get(v.docId) ?? []), v.payload.length]);
+				if (v.payload.length > h.maxUpdateBytes) return this.err(v.ref, ErrorCode.TOO_LARGE, "update exceeds 4 MiB");
 				const s = h.spaces.get(v.spaceId);
 				const mem = member(v.spaceId);
 				if (!s || !mem || mem.role === SpaceRole.VIEWER) return this.err(v.ref, ErrorCode.FORBIDDEN, "no write");
 				if (v.epoch !== s.epoch) return this.err(v.ref, ErrorCode.EPOCH_STALE, "stale");
+				if (h.overQuota.has(pk)) return this.err(v.ref, ErrorCode.TOO_LARGE, "guest storage quota exceeded");
 				if (!verify(this.signPk!, sigMsg.update(v.spaceId, v.docId, v.epoch, v.payload), v.sig))
 					return this.err(v.ref, ErrorCode.UNAUTHORIZED, "bad sig");
 				const d = h.doc(s, v.docId);

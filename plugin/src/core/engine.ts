@@ -11,6 +11,7 @@ import { safeAvatar, safeColor, safeName } from "./presence";
 import { Mounts, mountPathProblem, safeFolderName, within, type Mount } from "./mounts";
 import { HostApi, ShareApi, createSpace, fetchHttp, listSpaces, normalizeHost, waitOnline, type HttpFn, type ShareRole } from "./setup";
 import { keyFingerprint, type TrustState } from "./key-trust";
+import type { DocSync } from "./doc-sync";
 import { SpaceSync } from "./space";
 import type { LocalStore } from "./store";
 import { Emitter, log } from "./util";
@@ -128,6 +129,8 @@ export class SyncEngine {
 	readonly sharesChanged = new Emitter<void>();
 	/** Our profile (picture) changed, here or on another of our devices. */
 	readonly profileChanged = new Emitter<void>();
+	/** A note's CRDT was replaced by the server's state (DiskMirror.docReplaced): rebind its editors. */
+	readonly docReplaced = new Emitter<DocSync>();
 	/** The root space; its mirror is null for a hostless guest's profile space (no private files). */
 	root: (Omit<MountedSpace, "mirror"> & { mirror: DiskMirror | null }) | null = null;
 	readonly shares = new Map<string, MountedSpace>();
@@ -278,6 +281,7 @@ export class SyncEngine {
 			excluded,
 		});
 		mirror.notices.on((n) => this.notices.emit(n));
+		mirror.docReplaced.on((d) => this.docReplaced.emit(d));
 		mirror.idleChanged.on(() => this.emitStatus());
 		return mirror;
 	}

@@ -250,6 +250,12 @@ lock, sends the backlog, and registers the subscriber atomically.
   so the sender sees seqs in order.
 - Clients keep each payload under the limit: a backlog of unsent updates (a long offline session)
   goes out in several pushes, merged up to the limit each.
+- `INTERNAL` and `EPOCH_STALE` are worth retrying (the latter after `ListSpaces`). Other errors are
+  final for that update, and later updates built on it can't be integrated by anyone. The plugin
+  then drops the doc's unacknowledged updates, fetches the doc again from seq 0 into a new `Y.Doc`
+  (a new Yjs client id, so the refused update's ids are never reused), and keeps its own version
+  as a local-only conflict copy. `FORBIDDEN` first re-reads the role: a viewer's unsent updates
+  get the same treatment, and a removed member's share is unmounted with its files kept.
 
 `PutSnapshot{ref, space_id, doc_id, base_seq, epoch, payload, sig}`:
 - Same role, epoch and signature checks, with `≤ 16 MiB`.

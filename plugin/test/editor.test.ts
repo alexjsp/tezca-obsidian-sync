@@ -8,6 +8,7 @@ import { DocSync } from "../src/core/doc-sync";
 import { SpaceSync } from "../src/core/space";
 import { MemoryVault } from "../src/core/vault";
 import { textOf } from "../src/core/mirror";
+import { limits } from "../src/core/doc-sync";
 import { EditorBindings } from "../src/obsidian/editor";
 import { editorInfoField, setFile } from "./obsidian-stub";
 import { eventually, setupHost, startClient } from "./helpers";
@@ -268,5 +269,40 @@ describe("notes with Windows (CRLF) line breaks", () => {
 		await va.userWrite("a.md", "zero\r\none\r\ntwo\r\nthree\r\n");
 		await eventually(() => b.vault.files.get("a.md") === "zero\none\ntwo\nthree\n", 8000, "B has A's edit");
 		expect(await docText(a, "a.md")).toBe("zero\none\ntwo\nthree\n");
+	});
+});
+
+describe("changes the host refuses", () => {
+	it("an open note whose change the host refused shows everyone's version again, and typing in it syncs", async () => {
+		const was = limits.maxUpdateBytes;
+		limits.maxUpdateBytes = 16 * 1024;
+		try {
+			const { host, id, spaceId } = await setupHost();
+			host.maxUpdateBytes = limits.maxUpdateBytes;
+			const va = new MemoryVault();
+			va.files.set("a.md", "hello");
+			let mgr: EditorBindings | null = null;
+			const a = await startClient(host, id, spaceId, "A", va, undefined, (p) => mgr?.isBound(p) ?? false);
+			clients.push(a);
+			const b = await startClient(host, id, spaceId, "B", new MemoryVault());
+			clients.push(b);
+			await eventually(() => b.vault.files.get("a.md") === "hello", 8000, "B has the note");
+			mgr = boundedBindings(a.engine).mgr;
+			a.engine.docReplaced.on((doc) => mgr!.rebindDoc(doc));
+			const view = openView(mgr, "a.md", "hello");
+			await eventually(() => mgr!.isBound("a.md"), 5000, "bound");
+
+			// A paste too large for the host.
+			const paste = "x".repeat(40 * 1024);
+			view.dispatch({ changes: { from: 5, insert: paste } });
+			await eventually(() => view.state.doc.toString() === "hello" && mgr!.isBound("a.md"), 8000, "editor shows the synced text, bound again");
+			const copy = [...va.files.keys()].find((p) => p.includes("(conflict"));
+			expect(va.files.get(copy!)).toBe("hello" + paste);
+
+			view.dispatch({ changes: { from: 5, insert: " world" } });
+			await eventually(() => b.vault.files.get("a.md") === "hello world", 8000, "B has the edit typed after");
+		} finally {
+			limits.maxUpdateBytes = was;
+		}
 	});
 });

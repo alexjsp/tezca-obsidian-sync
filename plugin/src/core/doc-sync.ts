@@ -20,6 +20,12 @@ export const compaction = { updates: 500, bytes: 1024 * 1024 };
  */
 export const limits = { maxUpdateBytes: 4 * 1024 * 1024 };
 
+/** Why the host refused a doc's local changes for good (see DocSync.discardLocal). */
+export type RejectReason = "too-large" | "quota" | "forbidden" | "refused";
+
+/** What to do with local updates the host refused (see SpaceSync's error handler). */
+export type PushOutcome = "retry" | "hold" | RejectReason;
+
 /**
  * Group updates, in order, so each group merges into one update that fits in a PushUpdate.
  * An update over the limit on its own gets a group of its own (the host will refuse it).
@@ -69,7 +75,7 @@ interface PendingEntry {
 }
 
 export class DocSync {
-	readonly ydoc: Y.Doc;
+	private _ydoc: Y.Doc;
 	lastSeq = 0n;
 	phase: Phase = "offline";
 	/** Fires each time an initial/re-sync completes. */
@@ -116,13 +122,35 @@ export class DocSync {
 	private editedSinceSnapshot = false;
 	private versionTimer: ReturnType<typeof setTimeout> | null = null;
 
+	/**
+	 * The host refused local changes for good (see discardLocal): the server's state is being
+	 * fetched into `doc`, which replaces ydoc once it's complete.
+	 */
+	private rebuilding: { doc: Y.Doc; reason: RejectReason } | null = null;
+
+	/**
+	 * ydoc was replaced by the server's state (see discardLocal). `old` is the doc as it was, with
+	 * the local changes the host refused; anything bound to the old ydoc must rebind.
+	 */
+	readonly replaced = new Emitter<{ old: Y.Doc; reason: RejectReason }>();
+
 	constructor(
 		readonly ctx: SpaceContext,
 		readonly docId: string,
 	) {
-		this.ydoc = new Y.Doc();
-		this.ydoc.on("update", this.markDirty);
-		this.ydoc.on("update", this.onLocalUpdate);
+		this._ydoc = new Y.Doc();
+		this._ydoc.on("update", this.markDirty);
+		this._ydoc.on("update", this.onLocalUpdate);
+	}
+
+	/** The doc's CRDT. Replaced (see `replaced`) when the host refuses this device's changes for good. */
+	get ydoc(): Y.Doc {
+		return this._ydoc;
+	}
+
+	/** Where the server's feed goes: the doc being rebuilt while starting over, else ydoc. */
+	private get target(): Y.Doc {
+		return this.rebuilding?.doc ?? this._ydoc;
 	}
 
 	/** Something `save()` persists has changed since the last save (or load). */
@@ -227,7 +255,7 @@ export class DocSync {
 		}
 		try {
 			const plain = open(this.ctx.keyFor(s.epoch), s.payload, ad.snapshot(s.spaceId, s.docId, s.epoch));
-			Y.applyUpdate(this.ydoc, plain, REMOTE_ORIGIN);
+			Y.applyUpdate(this.target, plain, REMOTE_ORIGIN);
 		} catch (e) {
 			log.warn(`snapshot decrypt failed on ${this.key}`, e);
 			// The key may still be on its way (see handleUpdates): wait for it rather than resyncing.
@@ -238,7 +266,7 @@ export class DocSync {
 		this.setSeq(s.baseSeq);
 		this.maxEpoch = Math.max(this.maxEpoch, s.epoch);
 		this.sinceSnapshot = { count: 0, bytes: 0 };
-		this.remoteApplied.emit();
+		if (!this.rebuilding) this.remoteApplied.emit();
 		this.scheduleSave();
 	}
 
@@ -248,7 +276,7 @@ export class DocSync {
 		// picks it up.
 		if (this.waitingForKey || this.rejectedSnapshot) return;
 		let applied = false;
-		this.ydoc.transact(() => {
+		this.target.transact(() => {
 			for (const u of msg.updates) {
 				if (u.seq <= this.lastSeq) continue;
 				if (u.seq !== this.lastSeq + 1n) {
@@ -288,7 +316,7 @@ export class DocSync {
 				}
 				try {
 					const plain = open(this.ctx.keyFor(u.epoch), u.payload, ad.update(msg.spaceId, msg.docId, u.epoch));
-					Y.applyUpdate(this.ydoc, plain, REMOTE_ORIGIN);
+					Y.applyUpdate(this.target, plain, REMOTE_ORIGIN);
 					this.maxEpoch = Math.max(this.maxEpoch, u.epoch);
 					applied = true;
 				} catch (e) {
@@ -304,7 +332,7 @@ export class DocSync {
 				}
 			}
 		}, REMOTE_ORIGIN);
-		if (applied) this.remoteApplied.emit();
+		if (applied && !this.rebuilding) this.remoteApplied.emit();
 		this.scheduleSave();
 		if (this.phase === "live") this.maybeSnapshot();
 	}
@@ -319,12 +347,15 @@ export class DocSync {
 			this.resync(`syncDone latest ${d.latestSeq} > have ${this.lastSeq}`);
 			return;
 		}
+		if (this.rebuilding) this.finishRebuild();
 		this.hasSyncedOnce = true;
 		this.synced.emit();
 		this.maybeSnapshot();
 	}
 
 	handleAck(a: Ack): void {
+		// What it acks comes back in the server's state being fetched (see discardLocal).
+		if (this.rebuilding) return;
 		const idx = this.pending.findIndex((p) => p.ref === a.ref);
 		if (idx === -1) return;
 		this.pending = this.pending.filter((p) => p.ref !== a.ref);
@@ -354,13 +385,59 @@ export class DocSync {
 		}
 	}
 
-	handlePushError(ref: number, retryable: boolean): void {
+	handlePushError(ref: number, outcome: PushOutcome): void {
 		if (ref === this.snapshotInFlight) {
 			this.snapshotInFlight = null;
 			return;
 		}
-		for (const p of this.pending) if (p.ref === ref) p.ref = retryable ? null : p.ref;
-		if (retryable) setTimeout(() => this.flushPending(), 1000);
+		if (!this.pending.some((p) => p.ref === ref)) return;
+		if (outcome === "retry" || outcome === "hold") {
+			for (const p of this.pending) if (p.ref === ref) p.ref = null;
+			if (outcome === "retry") setTimeout(() => this.flushPending(), 1000);
+			return;
+		}
+		this.discardLocal(outcome);
+	}
+
+	/**
+	 * The host won't take this doc's local changes (too large, over quota, no longer allowed): what
+	 * builds on them couldn't be integrated anywhere else either, so the note would silently stop
+	 * converging. Start over from the server's state instead. The doc as it was is handed to
+	 * `replaced` once that's here, for the mirror to keep as a conflict copy.
+	 *
+	 * Not for the index: its entries are the vault's file tree, and dropping them would read as
+	 * files deleted. Its refused changes stay pending and are offered again on the next connect.
+	 */
+	discardLocal(reason: RejectReason): void {
+		if (this.rebuilding || this.closed || this.docId === "index") return;
+		log.warn(`host refused local changes to ${this.key} (${reason}); starting over from the server's state`);
+		// A new Y.Doc gets a new client id: the refused updates' ids must never be reused, since
+		// later updates that were accepted may already refer to them.
+		this.rebuilding = { doc: new Y.Doc(), reason };
+		this.lastSeq = 0n;
+		this.maxEpoch = 0;
+		this.sinceSnapshot = { count: 0, bytes: 0 };
+		this.snapshotInFlight = null;
+		this.hasSyncedOnce = false;
+		if (this.subscribed) this.resync("starting over from the server's state");
+	}
+
+	private finishRebuild() {
+		const { doc, reason } = this.rebuilding!;
+		this.rebuilding = null;
+		const old = this._ydoc;
+		old.off("update", this.onLocalUpdate);
+		old.off("update", this.markDirty);
+		this.releaseAwareness(); // bound to the old doc; editors make a new one when they rebind
+		this._ydoc = doc;
+		doc.on("update", this.markDirty);
+		doc.on("update", this.onLocalUpdate);
+		this.pending = [];
+		this.dirty = true; // the stored record still holds the old doc
+		this.ctx.notePending(this.docId, false);
+		void this.save();
+		this.replaced.emit({ old, reason });
+		this.remoteApplied.emit();
 	}
 
 	handleAwareness(a: AwarenessOut): void {
@@ -404,6 +481,8 @@ export class DocSync {
 
 	private flushPending() {
 		if (!this.subscribed || this.ctx.conn.status !== "online" || !this.ctx.canWrite()) return;
+		// Starting over (see discardLocal), or the host is refusing this space's writes for now.
+		if (this.rebuilding || this.ctx.writesHeld()) return;
 		const unsent = this.pending.filter((p) => p.ref === null);
 		if (!unsent.length) return;
 		const epoch = this.ctx.currentEpoch();
@@ -455,7 +534,7 @@ export class DocSync {
 	}
 
 	private putSnapshot() {
-		if (this.snapshotInFlight !== null || this.pending.length || this.phase !== "live") return;
+		if (this.snapshotInFlight !== null || this.pending.length || this.phase !== "live" || this.rebuilding) return;
 		if (!this.ctx.canWrite() || this.lastSeq === 0n || !this.subscribed || !this.ctx.hasKey(this.ctx.currentEpoch()) || this.ctx.epochBehind()) return;
 		const epoch = this.ctx.currentEpoch();
 		const state = Y.encodeStateAsUpdate(this.ydoc);
@@ -530,6 +609,9 @@ export class DocSync {
 			clearTimeout(this.saveTimer);
 			this.saveTimer = null;
 		}
+		// Starting over (see discardLocal): the stored record stays as it was until that's done, so
+		// a restart meanwhile offers the refused changes again rather than losing them.
+		if (this.rebuilding) return;
 		if (!this.dirty) return; // the store already holds this state
 		this.dirty = false;
 		const rec: DocRecord = {

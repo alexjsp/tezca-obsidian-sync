@@ -240,6 +240,22 @@ export class EditorBindings {
 		}
 	}
 
+	/**
+	 * `doc`'s CRDT was replaced by the server's state (DocSync.replaced): the editors bound to the
+	 * old one show the server's text and bind to the new one. Their old text is kept as a conflict
+	 * copy by the mirror.
+	 */
+	rebindDoc(doc: DocSync): void {
+		for (const [view, b] of [...this.bindings]) {
+			if (b.doc !== doc) continue;
+			this.unbind(view, true);
+			const current = view.state.doc.toString();
+			const target = normalizeEol(textOf(doc).toString());
+			if (current !== target) view.dispatch({ changes: minimalChange(current, target), annotations: Transaction.addToHistory.of(false) });
+			void this.refresh(view);
+		}
+	}
+
 	unbindAll(): void {
 		for (const view of [...this.bindings.keys()]) this.unbind(view, true);
 	}

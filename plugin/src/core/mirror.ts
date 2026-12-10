@@ -3,7 +3,7 @@
 import type * as Y from "yjs";
 import type { BlobClient, BlobRef } from "./blobs";
 import { bytesFingerprint, fingerprint, randomId } from "./crypto";
-import { REMOTE_ORIGIN, type DocSync } from "./doc-sync";
+import { REMOTE_ORIGIN, type DocSync, type RejectReason } from "./doc-sync";
 import { IndexModel, canonicalPath, conflictPath, type Entry } from "./index-model";
 import { INDEX_DOC, type SpaceSync } from "./space";
 import { applyCanvas, canvasText, sameCanvas } from "./canvas";
@@ -130,8 +130,18 @@ class DiskChanged extends Error {
 	}
 }
 
+/** Why a note's local changes couldn't be synced, after "because" (see onDocReplaced). */
+const REFUSED: Record<RejectReason, string> = {
+	"too-large": "the change was too large for the server",
+	quota: "you're over your storage quota on this server",
+	forbidden: "you can no longer edit this shared folder",
+	refused: "the server refused the change",
+};
+
 export class DiskMirror {
 	readonly notices = new Emitter<MirrorNotice>();
+	/** A doc's CRDT was replaced (DocSync.replaced): editors bound to it must rebind. */
+	readonly docReplaced = new Emitter<DocSync>();
 	readonly idleChanged = new Emitter<boolean>();
 	index!: IndexModel;
 	private state: MirrorState = { baselines: {}, localOnly: [] };
@@ -241,6 +251,7 @@ export class DiskMirror {
 		this.offs.push(
 			this.vault.onEvent((e) => this.onVaultEvent(e)),
 			this.space.index.remoteApplied.on(() => this.scheduleIndexReconcile()),
+			this.space.docReplaced.on((r) => this.onDocReplaced(r.docId, r.doc, r.old, r.reason)),
 			this.space.docApplied.on((docId) => {
 				if (docId !== INDEX_DOC) this.scheduleWrite(docId);
 			}),
@@ -609,16 +620,43 @@ export class DiskMirror {
 
 	// ───────────── conflict artifacts ─────────────
 
-	private async writeConflictCopy(vaultPath: string, text: string, why: string): Promise<string> {
-		const d = (this.opts.now?.() ?? new Date()).toISOString().slice(0, 16).replace("T", " ").replace(":", "");
-		const dot = vaultPath.toLowerCase().endsWith(".md") ? vaultPath.length - 3 : vaultPath.length;
-		let p = `${vaultPath.slice(0, dot)} (conflict ${this.opts.deviceName} ${d})${vaultPath.slice(dot)}`;
-		for (let i = 2; await this.vault.exists(p); i++) p = `${vaultPath.slice(0, dot)} (conflict ${this.opts.deviceName} ${d} ${i})${vaultPath.slice(dot)}`;
+	/**
+	 * Keep `text` as a local-only conflict copy next to `vaultPath` (never synced, so whatever kept
+	 * it from syncing can't come round again) and say so: `why` prefixes the usual message, or
+	 * builds the whole message from the copy's path.
+	 */
+	private async writeConflictCopy(vaultPath: string, text: string, why: string | ((copy: string) => string)): Promise<string> {
+		let p = this.conflictCopyPath(vaultPath, 1);
+		for (let i = 2; await this.vault.exists(p); i++) p = this.conflictCopyPath(vaultPath, i);
 		this.addLocalOnly(p);
 		if (this.crlf.has(vaultPath)) this.crlf.add(p);
 		await this.selfWrite(p, text);
-		this.notices.emit({ kind: "conflict", message: `${why}: kept your version as "${p}"`, paths: [vaultPath, p] });
+		const message = typeof why === "function" ? why(p) : `${why}: kept your version as "${p}"`;
+		this.notices.emit({ kind: "conflict", message, paths: [vaultPath, p] });
 		return p;
+	}
+
+	/**
+	 * A doc dropped local changes the host refused for good and now holds the server's state
+	 * (DocSync.discardLocal): keep what this device had as a conflict copy next to the note, then
+	 * bring the note back in step with everyone else's.
+	 */
+	private onDocReplaced(docId: string, doc: DocSync, old: Y.Doc, reason: RejectReason) {
+		void this.enqueue(async () => {
+			const e = this.index.get(docId);
+			if (!e || e.deleted || !isDocKind(e.kind)) return;
+			const vp = this.toVault(e.path);
+			const model = contentModel(e.kind);
+			const mine = model.read({ ydoc: old } as DocSync);
+			if (!model.same(mine, model.read(doc))) {
+				await this.writeConflictCopy(vp, mine, (p) => `"${vp}" couldn't be synced because ${REFUSED[reason]}, so your version was saved as "${p}".${reason === "quota" ? " Ask the server's admin for more room." : ""}`);
+			}
+			// What this device had is now the common ancestor: the file on disk is brought to the
+			// server's version, and only edits made since (if any) merge onto it.
+			await this.setBaseline(docId, e.path, mine);
+			this.touch(docId);
+		});
+		this.docReplaced.emit(doc);
 	}
 
 	private conflictCopyPath(vaultPath: string, n: number): string {

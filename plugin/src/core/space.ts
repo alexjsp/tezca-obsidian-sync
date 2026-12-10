@@ -15,7 +15,8 @@ import {
 	type TrustState,
 	type WriterRecord,
 } from "./key-trust";
-import { DocSync } from "./doc-sync";
+import type * as Y from "yjs";
+import { DocSync, type PushOutcome, type RejectReason } from "./doc-sync";
 import type { LocalStore } from "./store";
 import { Emitter, log } from "./util";
 
@@ -36,6 +37,8 @@ export interface SpaceContext {
 	/** Has the space moved to an epoch whose key we don't trust yet (hold writes)? */
 	epochBehind(): boolean;
 	canWrite(): boolean;
+	/** Has the host refused this space's writes on this connection (hold them until the next)? */
+	writesHeld(): boolean;
 	/** Could `pk` write under `epoch` (now, or back when they were a writer)? */
 	isWriter(pk: Uint8Array, epoch: number): boolean;
 	allocRef(doc: DocSync): number;
@@ -84,6 +87,10 @@ export class SpaceSync implements SpaceContext {
 	readonly trustGrew = new Emitter<void>();
 	/** Every local update of a loaded doc has been acknowledged by the server (and saved). */
 	readonly pushesAcked = new Emitter<DocSync>();
+	/** A loaded doc dropped local changes the host refused and now holds the server's state (DocSync.replaced). */
+	readonly docReplaced = new Emitter<{ docId: string; doc: DocSync; old: Y.Doc; reason: RejectReason }>();
+	/** The host refused a write for a reason that applies to every write here (e.g. quota): hold them until reconnecting. */
+	private held = false;
 	private headsReady = false;
 	private offs: (() => void)[] = [];
 	private seqsDirty = false;
@@ -133,6 +140,7 @@ export class SpaceSync implements SpaceContext {
 			info = { ...info, epoch: was };
 		}
 		this._info = info;
+		for (const s of this.slots?.values() ?? []) void s.loading.then((d) => this.dropUnwritable(d));
 		let keysChanged = false;
 		for (const k of info.keys) {
 			// A trusted key never changes. An untrusted one is replaced if the host now offers a
@@ -546,6 +554,38 @@ export class SpaceSync implements SpaceContext {
 	canWrite(): boolean {
 		return this._info.role === SpaceRole.OWNER || this._info.role === SpaceRole.EDITOR;
 	}
+	writesHeld(): boolean {
+		return this.held;
+	}
+
+	/**
+	 * Made a viewer with local changes still unsent: the host will never take them. Those docs
+	 * start over from the server's state; the mirror keeps the changes as conflict copies.
+	 */
+	private dropUnwritable(doc: DocSync): void {
+		if (this._info.role === SpaceRole.VIEWER && doc.hasPending) doc.discardLocal("forbidden");
+	}
+
+	/** What a doc does with a push the host refused (see DocSync.handlePushError). */
+	private pushOutcome(code: ErrorCode, message: string): PushOutcome {
+		switch (code) {
+			case ErrorCode.INTERNAL:
+			case ErrorCode.EPOCH_STALE:
+				return "retry";
+			case ErrorCode.FORBIDDEN:
+				// Made a viewer (or removed): the refreshed role decides (dropUnwritable, or the share
+				// is unmounted and its files stay as they are).
+				void this.refreshInfo();
+				return "hold";
+			case ErrorCode.TOO_LARGE:
+				if (!/quota/i.test(message)) return "too-large";
+				this.held = true; // every other write would be refused too
+				return "quota";
+			default:
+				this.held = true;
+				return "refused";
+		}
+	}
 	/**
 	 * Could `pk` write under `epoch`? Current writers, and former ones (removed or demoted since)
 	 * for epochs they were writers at, so what they wrote back then still loads.
@@ -649,8 +689,7 @@ export class SpaceSync implements SpaceContext {
 				if (!d) return;
 				this.refOwners.delete(e.rid);
 				log.warn(`push rejected on ${d.key}: ${ErrorCode[e.code]} ${e.message}`);
-				const retryable = e.code === ErrorCode.INTERNAL || e.code === ErrorCode.EPOCH_STALE;
-				d.handlePushError(e.rid, retryable);
+				d.handlePushError(e.rid, this.pushOutcome(e.code, e.message));
 				if (e.code === ErrorCode.EPOCH_STALE) void this.refreshInfo();
 			}),
 		);
@@ -669,6 +708,7 @@ export class SpaceSync implements SpaceContext {
 	}
 
 	private onOnline() {
+		this.held = false; // try again: the host may have more room now
 		this.headsReady = false;
 		this.spaceSubscribed = true;
 		this.headsOutstanding = 1;
@@ -752,6 +792,8 @@ export class SpaceSync implements SpaceContext {
 		}
 		const doc = new DocSync(this, docId);
 		doc.remoteApplied.on(() => this.docApplied.emit(docId));
+		doc.replaced.on((r) => this.docReplaced.emit({ docId, doc, ...r }));
+		doc.synced.on(() => this.dropUnwritable(doc));
 		const loading = doc.load().then(
 			() => {
 				if (this.conn.status === "online") doc.connect();
