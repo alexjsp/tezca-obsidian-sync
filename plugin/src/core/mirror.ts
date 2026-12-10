@@ -2046,8 +2046,13 @@ export class DiskMirror {
 	 * it loads that file's text, so at bind time the editor may still show the previous note; merging
 	 * it in once overwrote a note with another note's content. The caller only binds when the editor
 	 * shows one of the texts returned here.
+	 *
+	 * `unresolved`: a local file that was never synced sits at the path, differs from the note's
+	 * text, and that text hasn't synced yet, so which one the path keeps isn't decided (verifyFile
+	 * waits). The caller must not bind yet: binding would replace the editor's (local) text with the
+	 * CRDT's, and the editor would save that over the local file.
 	 */
-	prepareEditor(docId: string, vaultPath: string): Promise<{ crdt: string; disk: string | null }> {
+	prepareEditor(docId: string, vaultPath: string): Promise<{ crdt: string; disk: string | null; unresolved: boolean }> {
 		return this.enqueue(async () => {
 			try {
 				await this.verifyFile(docId);
@@ -2056,7 +2061,10 @@ export class DiskMirror {
 			}
 			const doc = await this.space.acquire(docId);
 			try {
-				return { crdt: textOf(doc).toString(), disk: await this.readText(vaultPath) };
+				const crdt = textOf(doc).toString();
+				const disk = await this.readText(vaultPath);
+				const unresolved = !this.state.baselines[docId] && !doc.isSynced && disk !== null && !MARKDOWN.same(disk, crdt);
+				return { crdt, disk, unresolved };
 			} finally {
 				this.space.release(docId);
 			}

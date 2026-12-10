@@ -2,8 +2,10 @@
 // Drives a real CodeMirror EditorView through EditorBindings against a running engine.
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { DocSync } from "../src/core/doc-sync";
+import { SpaceSync } from "../src/core/space";
 import { MemoryVault } from "../src/core/vault";
 import { textOf } from "../src/core/mirror";
 import { EditorBindings } from "../src/obsidian/editor";
@@ -14,6 +16,7 @@ type Client = Awaited<ReturnType<typeof startClient>>;
 let clients: Client[] = [];
 const views: EditorView[] = [];
 afterEach(async () => {
+	vi.restoreAllMocks();
 	views.splice(0).forEach((v) => v.destroy());
 	await Promise.all(clients.map((c) => c.engine.stop()));
 	clients = [];
@@ -118,6 +121,45 @@ describe("editor bindings", () => {
 		expect(vault.files.get("b.md")).toBe("Hello from the phone");
 		expect(vault.files.get("a.md")).toBe("Sarah wedding notes");
 		expect(view.state.doc.toString()).toBe("Hello from the phone");
+	});
+
+	// A local file at the path of a note from another device, before that note's text has synced:
+	// binding would replace the editor's text with the (not yet synced) CRDT text, and Obsidian would
+	// then save that over the local file, with no conflict copy.
+	it("doesn't bind over a local file that differs from a note not synced yet", async () => {
+		const { host, id, spaceId } = await setupHost();
+		const va = new MemoryVault();
+		va.files.set("n.md", "remote text");
+		const a = await startClient(host, id, spaceId, "A", va);
+		clients.push(a);
+		const docId = a.engine.mirror!.docIdFor("n.md")!;
+		// On B, that note's doc hasn't finished syncing.
+		let held = true;
+		const synced = Object.getOwnPropertyDescriptor(DocSync.prototype, "isSynced")!.get!;
+		vi.spyOn(DocSync.prototype, "isSynced", "get").mockImplementation(function (this: DocSync) {
+			return held && this.docId === docId && this.ctx !== a.engine.space ? false : synced.call(this);
+		});
+		const acquireSynced = SpaceSync.prototype.acquireSynced;
+		vi.spyOn(SpaceSync.prototype, "acquireSynced").mockImplementation(function (this: SpaceSync, d: string, t?: number) {
+			return held && d === docId && this !== a.engine.space ? this.acquire(d) : acquireSynced.call(this, d, t);
+		});
+		const vb = new MemoryVault();
+		vb.files.set("n.md", "local text");
+		const b = await startClient(host, id, spaceId, "B", vb);
+		clients.push(b);
+		expect(b.engine.mirror!.docIdFor("n.md")).toBe(docId);
+
+		const { mgr } = boundedBindings(b.engine);
+		const view = openView(mgr, "n.md", "local text");
+		await new Promise((r) => setTimeout(r, 1500));
+		expect(mgr.isBound("n.md")).toBe(false);
+		expect(view.state.doc.toString()).toBe("local text");
+		expect(vb.files.get("n.md")).toBe("local text");
+
+		// Once synced, the local file is kept as a conflict copy and the note's text takes the path.
+		held = false;
+		await eventually(() => vb.files.get("n.md") === "remote text", 8000, "synced text on disk");
+		expect([...vb.files.values()]).toContain("local text");
 	});
 
 	it("binds after the editor catches up with text typed before the bind", async () => {

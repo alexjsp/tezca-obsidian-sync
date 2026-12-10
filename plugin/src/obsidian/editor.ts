@@ -142,13 +142,14 @@ export class EditorBindings {
 			const deadline = Date.now() + BIND_WAIT_MS;
 			let shown = false;
 			for (;;) {
-				const { crdt, disk } = await mirror.prepareEditor(docId, path);
+				const { crdt, disk, unresolved } = await mirror.prepareEditor(docId, path);
 				if (this.bindings.get(view) !== placeholder || this.pathOf(view) !== path) {
 					space.release(docId);
 					return this.dropPlaceholder(view, placeholder);
 				}
 				const ed = view.state.doc.toString();
-				if (ed === normalizeEol(crdt) || (disk !== null && ed === normalizeEol(disk))) {
+				// Unresolved: the local file and the note's (not yet synced) text differ; wait for the sync.
+				if (!unresolved && (ed === normalizeEol(crdt) || (disk !== null && ed === normalizeEol(disk)))) {
 					shown = true;
 					break;
 				}
@@ -157,7 +158,7 @@ export class EditorBindings {
 			}
 			if (!shown) {
 				// Retried on the next edit in this view (see the ViewPlugin) or the next file-open.
-				log.debug(`editor for ${path} does not show its file yet; not binding`);
+				log.debug(`editor for ${path} does not show its file yet, or its file isn't settled; not binding`);
 				space.release(docId);
 				return this.dropPlaceholder(view, placeholder);
 			}
