@@ -26,6 +26,8 @@ export interface VaultAdapter {
 	writeBinary(path: string, data: Uint8Array): Promise<void>;
 	/** File size in bytes, or null if it does not exist. */
 	size(path: string): Promise<number | null>;
+	/** When a file was last written (ms since the epoch), or null if it doesn't exist or isn't known. */
+	mtime?(path: string): Promise<number | null>;
 	mkdir(path: string): Promise<void>;
 	/** Delete a file (to trash where supported) or an empty folder. */
 	remove(path: string): Promise<void>;
@@ -59,6 +61,8 @@ export class MemoryVault implements VaultAdapter {
 	/** Text files hold strings; binary files written with writeBinary hold bytes. */
 	files = new Map<string, string | Uint8Array>();
 	folders = new Set<string>();
+	/** When each file was last written through this class (files put in `files` directly have none). */
+	mtimes = new Map<string, number>();
 	/** Safety copies taken by sync (path → content), see `VaultAdapter.backup`. */
 	backups = new Map<string, string | Uint8Array>();
 	private listeners = new Set<(e: VaultEvent) => void>();
@@ -104,6 +108,9 @@ export class MemoryVault implements VaultAdapter {
 		const b = await this.readBinary(path);
 		return b ? b.length : null;
 	}
+	async mtime(path: string): Promise<number | null> {
+		return this.files.has(path) ? (this.mtimes.get(path) ?? null) : null;
+	}
 	async write(path: string, content: string) {
 		this.put(path, content);
 	}
@@ -114,6 +121,7 @@ export class MemoryVault implements VaultAdapter {
 		this.ensureParents(path);
 		const existed = this.files.has(path);
 		this.files.set(path, content);
+		this.mtimes.set(path, Date.now());
 		this.emit({ type: existed ? "modify" : "create", path, kind: "file" });
 	}
 	async mkdir(path: string) {
@@ -123,6 +131,7 @@ export class MemoryVault implements VaultAdapter {
 		this.emit({ type: "create", path, kind: "folder" });
 	}
 	async remove(path: string) {
+		this.mtimes.delete(path);
 		if (this.files.delete(path)) this.emit({ type: "delete", path, kind: "file" });
 		else if (this.folders.has(path)) {
 			const prefix = path + "/";
@@ -137,6 +146,7 @@ export class MemoryVault implements VaultAdapter {
 			this.ensureParents(to);
 			this.files.set(to, this.files.get(from)!);
 			this.files.delete(from);
+			this.moveMtime(from, to);
 			this.emit({ type: "rename", path: to, oldPath: from, kind: "file" });
 			return;
 		}
@@ -156,10 +166,18 @@ export class MemoryVault implements VaultAdapter {
 			if (p.startsWith(prefix)) {
 				this.files.delete(p);
 				this.files.set(to + p.slice(from.length), c);
+				this.moveMtime(p, to + p.slice(from.length));
 				events.push({ type: "rename", path: to + p.slice(from.length), oldPath: p, kind: "file" });
 			}
 		}
 		for (const e of events) this.emit(e);
+	}
+	/** A rename keeps a file's modification time. */
+	private moveMtime(from: string, to: string) {
+		const t = this.mtimes.get(from);
+		this.mtimes.delete(from);
+		if (t === undefined) this.mtimes.delete(to);
+		else this.mtimes.set(to, t);
 	}
 	async exists(path: string) {
 		return this.files.has(path) || this.folders.has(path);

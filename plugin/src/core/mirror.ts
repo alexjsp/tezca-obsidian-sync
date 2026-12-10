@@ -989,7 +989,13 @@ export class DiskMirror {
 		//    baseline), which differs from the index path if it was renamed elsewhere before the delete.
 		const tombByPath = new Map<string, Entry>();
 		const tombs = this.index.all().filter((e) => e.deleted);
-		for (const e of tombs) if (!this.state.baselines[e.id]) tombByPath.set(canonicalPath(e.path), e);
+		for (const e of tombs) {
+			// Of several deletes at a path, the latest (a file written after it is new: see step 4).
+			if (this.state.baselines[e.id]) continue;
+			const k = canonicalPath(e.path);
+			const o = tombByPath.get(k);
+			if (!o || o.mtime <= e.mtime) tombByPath.set(k, e);
+		}
 		for (const e of tombs) {
 			const b = this.state.baselines[e.id];
 			if (b) tombByPath.set(canonicalPath(b.path), e);
@@ -999,7 +1005,12 @@ export class DiskMirror {
 		const handled = new Set<string>();
 		for (const [k, vp] of diskFiles) {
 			const tomb = tombByPath.get(k);
-			if (tomb) {
+			if (tomb && !this.state.baselines[tomb.id] && (await this.writtenSince(vp, tomb))) {
+				// A settings file written here after it was deleted (Obsidian rewrites them all the
+				// time, e.g. re-enabling a plugin after a reset): a new file, not one kept from before
+				// the delete. Imported exactly as if Tezca had been running when it was written.
+				plan.push(() => this.importNewFile(vp));
+			} else if (tomb) {
 				const base = this.state.baselines[tomb.id];
 				if (base && (await this.diskHash(vp, tomb.kind).catch(() => null)) === base.hash) deletes++;
 				handled.add(tomb.id);
@@ -1146,6 +1157,17 @@ export class DiskMirror {
 		}
 		if (moved) this.scheduleStateSave();
 		return moved;
+	}
+
+	/**
+	 * Was the settings file at `vp` written after `tomb` was deleted? Only settings files: see the
+	 * startup reconcile. Unknown (no modification time) counts as no.
+	 */
+	private async writtenSince(vp: string, tomb: Entry): Promise<boolean> {
+		const rel = this.toRel(vp);
+		if (rel === null || !this.isConfigPath(rel) || !this.vault.mtime) return false;
+		const t = await this.vault.mtime(vp).catch(() => null);
+		return t !== null && t > tomb.mtime;
 	}
 
 	/** Dry-run classification used by the safety brake. */

@@ -275,7 +275,7 @@ describe("a kept file whose path gets a newer version from another device", () =
 	 * them, so it keeps them. Obsidian then writes a fresh plugin list on A while Tezca isn't
 	 * running, and A starts again.
 	 */
-	async function incident() {
+	async function incident(knownMtime: boolean) {
 		const { host, id, spaceId } = await setupHost();
 		const files = settingsFolder();
 		const paths = Object.keys(files).sort();
@@ -295,14 +295,18 @@ describe("a kept file whose path gets a newer version from another device", () =
 		expect((await b2.engine.keptAfterDelete()).sort()).toEqual(paths);
 
 		await stop(a);
-		seed(a.vault, { [LIST]: FRESH }); // written while Tezca isn't running
+		await new Promise((r) => setTimeout(r, 5));
+		// Written while Tezca isn't running. Without a modification time (as 0.6.0 behaved, and as a
+		// vault that can't tell would) the file can't be told from one kept from before the delete.
+		seed(a.vault, { [LIST]: FRESH });
+		if (knownMtime) a.vault.mtimes.set(LIST, Date.now());
 		const a2 = await start(host, id, spaceId, "A", a.vault, a.store);
 		await settled(a2, b2);
 		return { host, id, spaceId, files, paths, a: a2, b: b2 };
 	}
 
 	it("brings another device's settings file over one this device kept, keeping this one as a safety copy (the incident)", async () => {
-		const { files, paths, a, b } = await incident();
+		const { files, paths, a, b } = await incident(false);
 		// The cause: A found its own new file at a path deleted (by A) with no record of syncing it,
 		// so it kept it as a file deleted elsewhere. Nothing at that path reached A after that.
 		expect(await a.engine.keptAfterDelete()).toEqual([LIST]);
@@ -330,7 +334,7 @@ describe("a kept file whose path gets a newer version from another device", () =
 	});
 
 	it("heals on start: a kept path that got a live entry while this device was closed syncs again", async () => {
-		const { host, id, spaceId, files, paths, a, b } = await incident();
+		const { host, id, spaceId, files, paths, a, b } = await incident(false);
 		// A note kept the same way, with different text on each side.
 		await stop(a);
 		seed(a.vault, { "n.md": "A's note\n" });
@@ -395,6 +399,19 @@ describe("a kept file whose path gets a newer version from another device", () =
 		expect(await text(a.vault, LIST)).toBe(FRESH);
 		expect(backedUp(b3, LIST)).toContain(FULL);
 		expect(await b3.engine.keptAfterDelete()).toEqual([]);
+	});
+
+	it("imports a settings file written after its delete as a new file, on start", async () => {
+		const { files, a, b } = await incident(true);
+		// Not kept: it was written after the delete, so A syncs it like any new settings file, and B
+		// (which kept its older copy) takes it, keeping its own as a safety copy.
+		expect(await a.engine.keptAfterDelete()).toEqual([]);
+		expect(isLive(a, LIST)).toBe(true);
+		await eventually(async () => (await text(b.vault, LIST)) === FRESH, 8000, "B has A's list");
+		await settled(a, b);
+		expect(backedUp(b, LIST)).toContain(files[LIST]);
+		expect(await b.engine.keptAfterDelete()).not.toContain(LIST);
+		expect(await text(a.vault, LIST)).toBe(FRESH);
 	});
 
 	it("takes a settings file renamed onto a kept path on another device, keeping the kept one as a safety copy", async () => {

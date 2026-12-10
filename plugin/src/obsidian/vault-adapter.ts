@@ -136,6 +136,11 @@ export class ObsidianVault implements VaultAdapter {
 		return f instanceof TFile ? f.stat.size : null;
 	}
 
+	async mtime(path: string): Promise<number | null> {
+		const st = await this.adapter.stat(normalizePath(path)).catch(() => null);
+		return st?.type === "file" ? st.mtime : null;
+	}
+
 	async mkdir(path: string): Promise<void> {
 		if (this.isConfig(path)) {
 			if (!(await this.adapter.exists(path))) await this.adapter.mkdir(path);
