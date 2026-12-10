@@ -99,6 +99,8 @@ type Hub struct {
 	users map[string]map[*conn]struct{} // authenticated conns by sign_pk
 	shut  bool
 
+	sessions sync.WaitGroup // one per accepted session, until its ServeHTTP returns
+
 	slotsMu sync.Mutex // guards open, perIP
 	open    int
 	perIP   map[string]int
@@ -203,6 +205,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.conns[c] = struct{}{}
+	h.sessions.Add(1) // under h.mu with shut false, so never after Wait has begun
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
@@ -214,6 +217,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		h.mu.Unlock()
+		h.sessions.Done()
 	}()
 	c.serve(r.Context())
 }
@@ -229,6 +233,24 @@ func (h *Hub) Close() {
 	h.mu.Unlock()
 	for _, c := range cs {
 		c.kill(websocket.StatusGoingAway, "server shutting down")
+	}
+}
+
+// Wait waits up to timeout for every session to finish (call it after Close, before closing
+// the store) and reports whether they all did.
+func (h *Hub) Wait(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		h.sessions.Wait()
+		close(done)
+	}()
+	t := time.NewTimer(timeout)
+	defer t.Stop()
+	select {
+	case <-done:
+		return true
+	case <-t.C:
+		return false
 	}
 }
 

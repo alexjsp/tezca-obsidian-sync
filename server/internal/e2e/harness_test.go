@@ -155,6 +155,7 @@ func newEnvAPI(t *testing.T, mod func(*ws.Config), apiMod func(*api.Config)) *en
 	srv := httptest.NewServer(h)
 	t.Cleanup(func() {
 		hub.Close()
+		hub.Wait(5 * time.Second)
 		srv.Close()
 		st.Close()
 	})

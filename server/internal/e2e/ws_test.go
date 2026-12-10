@@ -693,3 +693,24 @@ func TestWSGetUpdates(t *testing.T) {
 	m.send(&pb.ClientFrame{Msg: &pb.ClientFrame_GetUpdates{GetUpdates: &pb.GetUpdates{Rid: 30, SpaceId: space, DocId: "doc"}}})
 	m.expectError(30, pb.ErrorCode_ERROR_CODE_FORBIDDEN)
 }
+
+// On shutdown the hub closes every session, and Wait returns once they've all finished, so the
+// store can be closed after it.
+func TestWSShutdownWaitsForSessions(t *testing.T) {
+	e := newEnv(t, nil)
+	admin := newIdent()
+	e.claim(admin)
+	a, b := e.dial(admin, "a"), e.dial(admin, "b")
+	space := randSpaceID()
+	a.createSpace(1, space)
+	b.subscribe(space, "index", 0)
+	e.hub.Close()
+	if !e.hub.Wait(5 * time.Second) {
+		t.Fatal("sessions still running")
+	}
+	if conns, _, _ := e.hub.Stats(); conns != 0 {
+		t.Fatalf("conns after Wait = %d", conns)
+	}
+	a.expectClosed()
+	b.expectClosed()
+}

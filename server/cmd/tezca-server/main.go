@@ -264,6 +264,11 @@ func run() error {
 	if err := srv.Shutdown(sctx); err != nil && !errors.Is(err, context.DeadlineExceeded) {
 		log.Warn("shutdown", "err", err)
 	}
+	// Shutdown doesn't wait for WebSockets (hijacked); let their requests finish before the
+	// deferred store close.
+	if !hub.Wait(5 * time.Second) {
+		log.Warn("closing with WebSocket sessions still running")
+	}
 	log.Info("bye")
 	return nil
 }
