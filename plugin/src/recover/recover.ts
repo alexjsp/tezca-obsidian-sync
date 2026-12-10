@@ -74,7 +74,7 @@ export function recover(o: RecoverOptions): RecoverResult {
 		for (const m of mounts) {
 			const share = spaces.find((s) => s.id === m.spaceId);
 			if (!share) {
-				problems.push(`"${m.path}" is a shared folder on ${m.host ?? "another host"}; its data isn't in this folder.`);
+				problems.push(`"${m.path}" is a shared folder on ${m.host ?? "another server"}; its data isn't in this folder.`);
 				continue;
 			}
 			files += writeSpace(o, share, loadDoc(o.db, share, "index", problems), safeJoin(dir, m.path), problems, log);

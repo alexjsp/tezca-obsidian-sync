@@ -217,7 +217,7 @@ export class SyncEngine {
 			}
 			await this.refreshInfos(p);
 			info = p.infos.get(spaceId) ?? null;
-			if (!info) throw new Error(`Space ${spaceId} not found on host (or access was removed)`);
+			if (!info) throw new Error(`Space ${spaceId} not found on the server (or access was removed)`);
 		}
 		if (this.stopped) return;
 

@@ -6,13 +6,13 @@ import type { TezcaServer } from "./server";
 export async function pasteSetupLink(d: Device, link: string) {
 	await d.openSettings();
 	await d.clickButton("Paste link");
-	await d.submitForm("Connect to a Tezca host", link);
+	await d.submitForm("Connect to a Tezca server", link);
 	await confirmLinkPrompt(d);
 }
 
 /** Accept the "which host is this link for" confirmation every setup link shows first. */
 export async function confirmLinkPrompt(d: Device) {
-	const m = await d.modal(/^(Claim this Tezca host|Connect to your account|Join )/);
+	const m = await d.modal(/^(Claim this Tezca server|Connect to your account|Join )/);
 	await d.click((await m.$("button.tezca-confirm-ok")) as unknown as WebdriverIO.Element);
 	await d.browser.pause(300);
 }
@@ -45,7 +45,7 @@ export async function pairDevice(from: Device, to: Device) {
 export async function inviteToHost(admin: Device, member: Device) {
 	await admin.openSettings();
 	await admin.clickButton("Create invite");
-	const link = await admin.takeLink("Invite a member to this host");
+	const link = await admin.takeLink("Invite a member to this server");
 	await admin.closeSettings();
 	// Host invites are the host's invite page with the deep link in the fragment, pasted as is.
 	if (!/^https?:\/\/[^#]+\/invite#do=join&host=[^&]+&token=[^&]+$/.test(link)) throw new Error(`unexpected host invite link: ${link}`);

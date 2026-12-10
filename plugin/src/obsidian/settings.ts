@@ -51,14 +51,14 @@ export class TezcaSettingTab extends PluginSettingTab {
 			body.createDiv({ cls: "tezca-hero-title", text: "Sync this vault with Tezca" });
 			body.createDiv({
 				cls: "tezca-hero-sub",
-				text: "Live, end-to-end encrypted sync through a host you run yourself. Your notes are only ever readable on your devices.",
+				text: "Live, end-to-end encrypted sync through a server you run yourself. Your notes are only ever readable on your devices.",
 			});
 			const actions = body.createDiv({ cls: "tezca-hero-actions" });
 			new ButtonComponent(actions).setButtonText("Paste link").setCta().onClick(() => void p.setupFromLinkOrCode());
 			new ButtonComponent(actions).setButtonText("Restore with recovery key").onClick(() => void p.restoreFromPhrase());
 			body.createDiv({
 				cls: "tezca-hero-note",
-				text: "Paste a claim link from your new host, an invite link, or a pairing link from another of your devices. Restore uses your recovery key.",
+				text: "Paste a claim link from your new server, an invite link, or a pairing link from another of your devices. Restore uses your recovery key.",
 			});
 			heading(containerEl, "Your profile");
 			this.profileRow(containerEl);
@@ -118,7 +118,7 @@ export class TezcaSettingTab extends PluginSettingTab {
 		if (p.settings.hostRole === "admin") {
 			heading(containerEl, "People");
 			new Setting(containerEl)
-				.setName("Invite someone to this host")
+				.setName("Invite someone to this server")
 				.setDesc("They get their own private synced vaults here. The link works once.")
 				.addButton((b) => b.setButtonText("Create invite").onClick(() => void p.createInvite()));
 			void this.renderPeople(containerEl.createDiv({ cls: "tezca-people" }));
@@ -191,7 +191,7 @@ export class TezcaSettingTab extends PluginSettingTab {
 		heading(containerEl, "Advanced");
 		const fp = p.identityFingerprint();
 		if (fp) {
-			const idRow = new Setting(containerEl).setName("Identity key").setDesc("Identifies you to hosts and to the people you share with.");
+			const idRow = new Setting(containerEl).setName("Identity key").setDesc("Identifies you to servers and to the people you share with.");
 			idRow.controlEl.createEl("code", { cls: "tezca-key", text: fp });
 			idRow.addExtraButton((b) =>
 				b
@@ -245,8 +245,8 @@ export class TezcaSettingTab extends PluginSettingTab {
 					.onClick(async () => {
 						const ok = await confirm(
 							this.app,
-							`Remove ${name} from this host?`,
-							"All of their devices lose access straight away. Their own synced vaults stay on the host but can't be opened by them any more. Shared folders of yours they were in get a new key, so they can't read anything written from now on (they keep what they already have).",
+							`Remove ${name} from this server?`,
+							"All of their devices lose access straight away. Their own synced vaults stay on the server but can't be opened by them any more. Shared folders of yours they were in get a new key, so they can't read anything written from now on (they keep what they already have).",
 							"Remove",
 							true,
 						);
@@ -270,14 +270,14 @@ export class TezcaSettingTab extends PluginSettingTab {
 		const isMe = u.sign_pk === b64u(p.identity.signPk);
 		const [title, body, action] =
 			role === "admin"
-				? [`Make ${name} an admin?`, "Admins can invite people to this host, see everyone who has an account here, and remove people or change their role, including yours.", "Make admin"]
+				? [`Make ${name} an admin?`, "Admins can invite people to this server, see everyone who has an account here, and remove people or change their role, including yours.", "Make admin"]
 				: isMe
-					? ["Step down as admin?", "You'll keep your vaults and shared folders, but you won't be able to invite people to this host or manage its accounts any more. Another admin can make you an admin again.", "Step down"]
-					: [`Remove ${name} as an admin?`, "They keep their vaults and shared folders, but can no longer invite people to this host or manage its accounts.", "Remove admin"];
+					? ["Step down as admin?", "You'll keep your vaults and shared folders, but you won't be able to invite people to this server or manage its accounts any more. Another admin can make you an admin again.", "Step down"]
+					: [`Remove ${name} as an admin?`, "They keep their vaults and shared folders, but can no longer invite people to this server or manage its accounts.", "Remove admin"];
 		if (!(await confirm(this.app, title, body, action))) return;
 		try {
 			await p.engine.primary.api.setUserRole(p.identity, fromB64u(u.sign_pk), role);
-			new Notice(isMe ? "You're no longer an admin of this host" : role === "admin" ? `${name} is now an admin` : `${name} is no longer an admin`);
+			new Notice(isMe ? "You're no longer an admin of this server" : role === "admin" ? `${name} is now an admin` : `${name} is no longer an admin`);
 			void this.renderPeople(el);
 		} catch (e) {
 			new Notice(`Couldn't change the role: ${(e as Error).message}`);

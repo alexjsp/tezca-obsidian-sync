@@ -1283,7 +1283,7 @@ export class DiskMirror {
 		if (this.tooLarge.has(vp)) return;
 		this.tooLarge.add(vp);
 		const mb = (n: number) => `${Math.round(n / 1024 / 1024)} MB`;
-		this.notices.emit({ kind: "error", message: `"${vp}" is ${mb(size)}, over this host's ${mb(this.maxBlobBytes())} limit, so it isn't synced.`, paths: [vp] });
+		this.notices.emit({ kind: "error", message: `"${vp}" is ${mb(size)}, over this server's ${mb(this.maxBlobBytes())} limit, so it isn't synced.`, paths: [vp] });
 	}
 
 	/** Track a local non-Markdown file as a new entry; its upload happens in verifyBlob. */
@@ -2095,8 +2095,8 @@ export class DiskMirror {
 			const e = this.index.get(id);
 			if (!e || this.rejected.has(e.path)) continue;
 			this.rejected.add(e.path);
-			const why = status === 507 ? "your storage on this host is full" : "it's over this host's size limit";
-			this.notices.emit({ kind: "error", message: `"${this.toVault(e.path)}" isn't synced: ${why}. Ask the host's owner for more room.`, paths: [this.toVault(e.path)] });
+			const why = status === 507 ? "your storage on this server is full" : "it's over this server's size limit";
+			this.notices.emit({ kind: "error", message: `"${this.toVault(e.path)}" isn't synced: ${why}. Ask the server's admin for more room.`, paths: [this.toVault(e.path)] });
 		}
 	}
 

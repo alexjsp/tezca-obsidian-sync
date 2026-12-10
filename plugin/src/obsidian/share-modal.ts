@@ -49,7 +49,7 @@ export class ShareModal extends Modal {
 		contentEl.empty();
 		contentEl.createEl("p", {
 			cls: "setting-item-description",
-			text: `Mounted at "${sh.mount}". You are ${withArticle(myRole)}. Everything in it is end-to-end encrypted; the host can't read it.`,
+			text: `Mounted at "${sh.mount}". You are ${withArticle(myRole)}. Everything in it is end-to-end encrypted; the server can't read it.`,
 		});
 
 		contentEl.createEl("h4", { text: "Members" });

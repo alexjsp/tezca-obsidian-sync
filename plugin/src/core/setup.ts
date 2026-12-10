@@ -70,7 +70,7 @@ export function friendlyError(e: unknown, host?: string): string {
 	if (msg === "pairing not found") return "Pairing links work once and expire after 15 minutes. Create a new one on your other device.";
 	if (msg === "timestamp outside allowed skew") return "This device's clock is wrong. Set it to update automatically and try again.";
 	if (msg === "timed out connecting to host") {
-		let where = "the host";
+		let where = "the server";
 		try {
 			if (host) where = new URL(normalizeHost(host)).host;
 		} catch {
@@ -381,7 +381,7 @@ export function waitOnline(conn: HostConnection, timeoutMs = 20_000): Promise<vo
 			} else if (s === "unauthorized" || s === "update-required") {
 				clearTimeout(timer);
 				off();
-				reject(new Error(s === "unauthorized" ? "This identity is not registered on the host" : "Plugin/host protocol mismatch: update required"));
+				reject(new Error(s === "unauthorized" ? "This identity is not registered on the server" : "Plugin/server protocol mismatch: update required"));
 			} else if (s === "stopped") {
 				clearTimeout(timer);
 				off();

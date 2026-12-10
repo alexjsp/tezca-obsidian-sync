@@ -83,7 +83,7 @@ describe("guests and cross-host shares", function () {
 		await carol.writeBinary("Club/Small photo.bin", randomBytes(200 * 1024));
 		await alice.waitForFile("Club/Small photo.bin");
 		await carol.writeBinary("Club/Huge video.bin", randomBytes(2 * 1024 * 1024));
-		await waitFor(async () => (await carol.noticesSeen()).some((n) => n.includes("Huge video.bin") && n.includes("storage on this host is full")), {
+		await waitFor(async () => (await carol.noticesSeen()).some((n) => n.includes("Huge video.bin") && n.includes("storage on this server is full")), {
 			what: "a quota notice on Carol's device",
 			detail: () => carol.noticesSeen(),
 		});

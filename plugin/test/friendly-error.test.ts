@@ -22,7 +22,7 @@ describe("friendlyError", () => {
 		const e = new Error("timed out connecting to host");
 		expect(friendlyError(e, "https://notes.example.com:8443/")).toBe("Couldn't reach notes.example.com:8443. Check the address and that the server is running.");
 		expect(friendlyError(e, "notes.example.com")).toBe("Couldn't reach notes.example.com. Check the address and that the server is running.");
-		expect(friendlyError(e)).toBe("Couldn't reach the host. Check the address and that the server is running.");
+		expect(friendlyError(e)).toBe("Couldn't reach the server. Check the address and that the server is running.");
 	});
 
 	it("keeps any other message as it is", () => {

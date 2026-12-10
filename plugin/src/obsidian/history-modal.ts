@@ -92,7 +92,7 @@ export class HistoryModal extends Modal {
 			}
 		} catch (err) {
 			log.warn("history load failed", err);
-			this.listEl.setText(`Couldn't load history: ${(err as Error).message}. History needs a connection to the host.`);
+			this.listEl.setText(`Couldn't load history: ${(err as Error).message}. History needs a connection to the server.`);
 		}
 	}
 

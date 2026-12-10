@@ -146,7 +146,7 @@ export default class TezcaPlugin extends Plugin {
 
 		this.addCommand({
 			id: "reconnect",
-			name: "Reconnect to sync host",
+			name: "Reconnect to sync server",
 			checkCallback: (checking) => {
 				const engine = this.engine;
 				if (!engine) return false;
@@ -479,10 +479,10 @@ export default class TezcaPlugin extends Plugin {
 		engine.conn.statusChanged.on((s) => {
 			if (s === "unauthorized")
 				new Notice(
-					`Tezca: the host rejected this device's identity. This account may have been removed from ${hostName(this.settings.host)}. Ask its admin, or restore with your recovery key in Settings → Tezca Sync.`,
+					`Tezca: the server rejected this device's identity. This account may have been removed from ${hostName(this.settings.host)}. Ask its admin, or restore with your recovery key in Settings → Tezca Sync.`,
 					10000,
 				);
-			if (s === "update-required") new Notice("Tezca: the host runs a different protocol version. Update the plugin or the server.", 10000);
+			if (s === "update-required") new Notice("Tezca: the server runs a different protocol version. Update the plugin or the server.", 10000);
 		});
 		this.renderStatus();
 		try {
@@ -620,7 +620,7 @@ export default class TezcaPlugin extends Plugin {
 		const ok = await confirm(
 			this.app,
 			"Join a shared folder",
-			`You've been invited to a shared folder on ${host}. You'll join that host as a guest: only shared folders sync, and the rest of this vault stays on this device. You can add a host of your own later.`,
+			`You've been invited to a shared folder on ${host}. You'll join that server as a guest: only shared folders sync, and the rest of this vault stays on this device. You can add a server of your own later.`,
 			"Join",
 		);
 		if (!ok) return;
@@ -670,7 +670,7 @@ export default class TezcaPlugin extends Plugin {
 			conn.start();
 			try {
 				const acct = await accountSpaces(conn, id, this.settings.displayName || this.app.vault.getName());
-				if (!acct.profile) throw new Error("the host has no guest profile for this account");
+				if (!acct.profile) throw new Error("the server has no guest profile for this account");
 				await this.stopEngine();
 				this.settings.spaceId = acct.profile.spaceId;
 				this.settings.hostRole = acct.role ?? "guest";
@@ -781,7 +781,7 @@ export default class TezcaPlugin extends Plugin {
 	private async confirmLink(action: "claim" | "join" | "share" | "pair", host: string): Promise<boolean> {
 		const where = hostName(host);
 		const texts = {
-			claim: ["Claim this Tezca host?", `You'll become the admin of ${where}, and this vault will sync to it. Only continue if you set up this host yourself.`, "Claim host"],
+			claim: ["Claim this Tezca server?", `You'll become the admin of ${where}, and this vault will sync to it. Only continue if you set up this server yourself.`, "Claim server"],
 			join: [`Join ${where}?`, `You've been invited to an account on ${where}. This vault will sync to it, end-to-end encrypted.`, "Join"],
 			pair: [
 				"Connect to your account?",
@@ -905,9 +905,9 @@ export default class TezcaPlugin extends Plugin {
 		const v = await form(
 			this.app,
 			"Restore with your recovery key",
-			"Connect this vault with your recovery key (TZCA-…) and your host's address. A 24-word recovery phrase from an older version works too.",
+			"Connect this vault with your recovery key (TZCA-…) and your server's address. A 24-word recovery phrase from an older version works too.",
 			[
-				{ key: "host", name: "Host URL", placeholder: "https://sync.example.com", value: this.settings.host },
+				{ key: "host", name: "Server URL", placeholder: "https://sync.example.com", value: this.settings.host },
 				{ key: "phrase", name: "Recovery key", placeholder: "TZCA-…", multiline: true },
 			],
 		);
@@ -922,7 +922,7 @@ export default class TezcaPlugin extends Plugin {
 	}
 
 	async setupFromLinkOrCode() {
-		const v = await form(this.app, "Connect to a Tezca host", "Paste a setup link (claim, invite or pairing link).", [
+		const v = await form(this.app, "Connect to a Tezca server", "Paste a setup link (claim, invite or pairing link).", [
 			{ key: "link", name: "Setup link", placeholder: "obsidian://tezca?do=…", multiline: true },
 		]);
 		if (!v?.link) return;
@@ -965,10 +965,10 @@ export default class TezcaPlugin extends Plugin {
 			const inv = await this.api(this.settings.host).createInvite(this.identity);
 			new LinkModal(
 				this.app,
-				"Invite a member to this host",
-				"Send this link to the person you want to invite. They'll get their own private synced vaults on this host.",
+				"Invite a member to this server",
+				"Send this link to the person you want to invite. They'll get their own private synced vaults on this server.",
 				inv.link,
-				"Anyone with this link can join the host until it's used or expires.",
+				"Anyone with this link can join the server until it's used or expires.",
 			).open();
 		} catch (e) {
 			new Notice(`Tezca: could not create invite: ${(e as Error).message}`);
