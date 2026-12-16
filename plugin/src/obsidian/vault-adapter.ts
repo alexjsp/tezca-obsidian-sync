@@ -7,15 +7,38 @@ import { log } from "../core/util";
 const RECHECK_MISSING = 2;
 /** …after this long: only files missing from both listings count as deleted. */
 const RECHECK_MS = 1500;
+/** Folders inside the config folder that are never synced. */
+const IGNORED = /\/(node_modules|\.git)(\/|$)/;
+/** A changed folder that couldn't be listed is scanned again after this long. */
+const RETRY_MS = 10_000;
+/** More changed paths than this at once and the whole config folder is scanned instead. */
+const MAX_SCOPED = 200;
+/** Without a file watcher (mobile), the config folder is scanned this often… */
+const UNWATCHED_SCAN_MS = 30_000;
+/** …and with one, fully only when Obsidian comes to the front, at most this often. */
+const FOCUS_SCAN_MS = 5 * 60_000;
+
+/** The topmost of `paths`: none of them inside another, the config folder itself covering all. */
+function scanRoots(configDir: string, paths: Iterable<string>): string[] {
+	const sorted = [...new Set(paths)].sort();
+	if (sorted.includes(configDir)) return [configDir];
+	const out: string[] = [];
+	for (const p of sorted) if (!out.some((r) => p.startsWith(r + "/"))) out.push(p);
+	return out;
+}
 
 export class ObsidianVault implements VaultAdapter {
 	/** Seen state of config-folder files, for turning raw events and scans into create/modify/delete. */
 	private configSeen = new Map<string, number>(); // path → mtime
 
-	/** @param syncConfig include the config folder (.obsidian) in list() and events. */
+	/**
+	 * @param syncConfig include the config folder (.obsidian) in list() and events.
+	 * @param watched Obsidian reports file system changes as "raw" events (desktop, not mobile).
+	 */
 	constructor(
 		private readonly app: App,
 		private readonly syncConfig = false,
+		private readonly watched = false,
 	) {}
 
 	private get vault() {
@@ -50,7 +73,7 @@ export class ObsidianVault implements VaultAdapter {
 		}
 		for (const f of listed.files) out.push({ path: f, kind: "file" });
 		for (const d of listed.folders) {
-			if (/\/(node_modules|\.git)$/.test(d)) continue;
+			if (IGNORED.test(d)) continue;
 			out.push({ path: d, kind: "folder" });
 			await this.listConfig(d, out);
 		}
@@ -235,54 +258,86 @@ export class ObsidianVault implements VaultAdapter {
 		if (st?.type === "file") this.configSeen.set(path, st.mtime);
 	}
 
-	/** Compare config files against what we've seen; emit create/modify/delete for the differences. */
-	private async scanConfig(quiet = false) {
-		let now = await this.configFiles();
-		if (!now) return;
-		const missing = (m: Map<string, number>) => [...this.configSeen.keys()].filter((p) => !m.has(p));
+	/**
+	 * Compare config files under `roots` (by default the whole config folder) against what we've
+	 * seen; emit create/modify/delete for the differences. Files seen outside `roots` are left alone.
+	 * False if part of it couldn't be listed, so nothing was compared.
+	 */
+	private async scanConfig(quiet = false, roots: string[] = [this.vault.configDir]): Promise<boolean> {
+		const inScope = (p: string) => roots.some((r) => p === r || p.startsWith(r + "/"));
+		const seen = [...this.configSeen].filter(([p]) => inScope(p));
+		let now = await this.configFiles(roots);
+		if (!now) return false;
+		const missing = (m: Map<string, number>) => seen.filter(([p]) => !m.has(p)).map(([p]) => p);
 		if (!quiet && missing(now).length >= RECHECK_MISSING) {
 			// Several settings files gone at once is more often a listing that came back short (a
 			// phone's storage busy for a moment) than a change, and a delete reaches every device.
 			// Look again shortly: a file is only taken as deleted if both listings agree.
 			const first = now;
 			await new Promise((r) => setTimeout(r, RECHECK_MS));
-			now = await this.configFiles();
-			if (!now) return;
+			now = await this.configFiles(roots);
+			if (!now) return false;
 			for (const p of missing(now)) if (first.has(p)) now.set(p, this.configSeen.get(p)!); // gone since: next scan says
 		}
 		const events: VaultEvent[] = [];
 		if (!quiet) {
 			for (const [p, m] of now) {
-				const seen = this.configSeen.get(p);
-				if (seen === undefined) events.push({ type: "create", path: p, kind: "file" });
-				else if (seen !== m) events.push({ type: "modify", path: p, kind: "file" });
+				const was = this.configSeen.get(p);
+				if (was === undefined) events.push({ type: "create", path: p, kind: "file" });
+				else if (was !== m) events.push({ type: "modify", path: p, kind: "file" });
 			}
-			for (const p of this.configSeen.keys()) if (!now.has(p)) events.push({ type: "delete", path: p, kind: "file" });
+			for (const p of missing(now)) events.push({ type: "delete", path: p, kind: "file" });
 		}
-		this.configSeen = now;
+		for (const [p] of seen) this.configSeen.delete(p);
+		for (const [p, m] of now) this.configSeen.set(p, m);
 		// One scan for all subscribers (the engine and every mirror): `configSeen` is shared, so
 		// separate scans would each see only the changes the others hadn't consumed yet.
 		for (const e of events) for (const cb of this.configListeners) cb(e);
+		return true;
 	}
 
-	/** The config folder's files and their modification times, or null if part of it couldn't be listed. */
-	private async configFiles(): Promise<Map<string, number> | null> {
-		const items = await this.listConfig();
-		// Try again next scan; reporting what couldn't be listed as deleted would delete it everywhere.
-		if (items.some((i) => i.unlisted)) return null;
+	/**
+	 * The files under `roots` (each a config file or folder) and their modification times, or null
+	 * if part of a folder couldn't be listed.
+	 */
+	private async configFiles(roots: string[]): Promise<Map<string, number> | null> {
 		const now = new Map<string, number>();
-		for (const item of items) {
-			if (item.kind !== "file") continue;
-			let st: Stat | null;
-			try {
-				st = await this.adapter.stat(item.path);
-			} catch {
-				// Listed but unreadable right now: unchanged as far as we know.
-				const seen = this.configSeen.get(item.path);
-				if (seen !== undefined) now.set(item.path, seen);
+		/** Listed but unreadable right now: unchanged as far as we know. */
+		const keep = (root: string) => {
+			for (const [p, m] of this.configSeen) if (p === root || p.startsWith(root + "/")) now.set(p, m);
+		};
+		const files: string[] = [];
+		for (const root of roots) {
+			if (root === this.vault.configDir) {
+				const items = await this.listConfig(root);
+				// Try again next scan; reporting what couldn't be listed as deleted would delete it everywhere.
+				if (items.some((i) => i.unlisted)) return null;
+				for (const i of items) if (i.kind === "file") files.push(i.path);
 				continue;
 			}
-			if (st?.type === "file") now.set(item.path, st.mtime);
+			let st: Stat | null;
+			try {
+				st = await this.adapter.stat(root);
+			} catch {
+				keep(root);
+				continue;
+			}
+			if (st?.type === "file") now.set(root, st.mtime);
+			else if (st?.type === "folder") {
+				const items = await this.listConfig(root);
+				if (items.some((i) => i.unlisted)) return null;
+				for (const i of items) if (i.kind === "file") files.push(i.path);
+			}
+		}
+		for (const path of files) {
+			let st: Stat | null;
+			try {
+				st = await this.adapter.stat(path);
+			} catch {
+				keep(path);
+				continue;
+			}
+			if (st?.type === "file") now.set(path, st.mtime);
 		}
 		return now;
 	}
@@ -290,27 +345,76 @@ export class ObsidianVault implements VaultAdapter {
 	private configListeners = new Set<(e: VaultEvent) => void>();
 	private stopConfigWatch: (() => void) | null = null;
 	private scanning: Promise<void> | null = null;
+	/** Paths waiting to be scanned once the current scan is done; the config folder itself means all of it. */
+	private queued = new Set<string>();
+	private quietQueued = false;
+	private lastFullScan = 0;
 
-	private scan(quiet = false) {
-		if (!this.scanning) this.scanning = this.scanConfig(quiet).finally(() => (this.scanning = null));
+	/**
+	 * Scan `paths` (by default the whole config folder) after any scan in progress; a quiet scan
+	 * only records what's there. Requests made while a scan runs are merged into the next one.
+	 */
+	private scan(paths: Iterable<string> = [this.vault.configDir], quiet = false): Promise<void> {
+		if (quiet) this.quietQueued = true;
+		else for (const p of paths) this.queued.add(p);
+		this.scanning ??= (async () => {
+			try {
+				while (this.quietQueued || this.queued.size) {
+					if (this.quietQueued) {
+						this.quietQueued = false;
+						this.lastFullScan = Date.now();
+						await this.scanConfig(true);
+						continue;
+					}
+					const roots = scanRoots(this.vault.configDir, this.queued);
+					this.queued.clear();
+					const full = roots.includes(this.vault.configDir);
+					if (full) this.lastFullScan = Date.now();
+					// A change in a folder that couldn't be listed: look again shortly (a full scan
+					// is retried by the next focus or interval anyway).
+					if (!(await this.scanConfig(false, roots)) && !full && this.stopConfigWatch)
+						window.setTimeout(() => void (this.stopConfigWatch && this.scan(roots)), RETRY_MS);
+				}
+			} finally {
+				this.scanning = null;
+			}
+		})();
 		return this.scanning;
 	}
 
-	/** Watch the config folder (not in Obsidian's file index) while anyone is subscribed. */
+	/**
+	 * Watch the config folder (not in Obsidian's file index) while anyone is subscribed. Where
+	 * Obsidian watches the file system (desktop), each change rescans just the path it names: a full
+	 * scan stats every file in the folder, thousands with some plugins, and doing that every few
+	 * seconds keeps Node's thread pool busy enough to hang Obsidian's file access on macOS. A full
+	 * scan then runs only when Obsidian comes back to the front, for anything the watcher missed.
+	 * Without a watcher (mobile), the whole folder is scanned periodically.
+	 */
 	private watchConfig(): () => void {
-		void this.scan(true);
+		void this.scan([], true);
+		const pending = new Set<string>();
 		let rawTimer: number | null = null;
 		// "raw" fires for every filesystem change, including the config folder (not in the public typings).
 		const raw = (this.vault as unknown as { on(name: "raw", cb: (path: string) => void): EventRef }).on("raw", (path: string) => {
-			if (!this.isConfig(path)) return;
+			if (!this.isConfig(path) || IGNORED.test(path)) return;
+			pending.add(path);
 			if (rawTimer !== null) window.clearTimeout(rawTimer);
-			rawTimer = window.setTimeout(() => void this.scan(), 500);
+			rawTimer = window.setTimeout(() => {
+				rawTimer = null;
+				const paths = pending.size > MAX_SCOPED ? undefined : [...pending];
+				pending.clear();
+				void this.scan(paths);
+			}, 500);
 		});
-		// Plus a periodic scan (mobile has no watcher, and anything the watcher missed).
-		const interval = window.setInterval(() => void this.scan(), 30_000);
+		const onFocus = () => {
+			if (Date.now() - this.lastFullScan >= FOCUS_SCAN_MS) void this.scan();
+		};
+		window.addEventListener("focus", onFocus);
+		const interval = this.watched ? null : window.setInterval(() => void this.scan(), UNWATCHED_SCAN_MS);
 		return () => {
 			this.vault.offref(raw);
-			window.clearInterval(interval);
+			window.removeEventListener("focus", onFocus);
+			if (interval !== null) window.clearInterval(interval);
 			if (rawTimer !== null) window.clearTimeout(rawTimer);
 		};
 	}

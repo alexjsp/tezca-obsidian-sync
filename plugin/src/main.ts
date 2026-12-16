@@ -433,7 +433,7 @@ export default class TezcaPlugin extends Plugin {
 			deviceName: this.settings.deviceName,
 			spaceId: this.settings.spaceId,
 			store: this.vaultStore,
-			vault: new ObsidianVault(this.app, anyConfig(this.settings.configSync)),
+			vault: new ObsidianVault(this.app, anyConfig(this.settings.configSync), Platform.isDesktopApp),
 			clientVersion: this.manifest.version,
 			isBound: (p) => this.editors.isBound(p),
 			http: obsidianHttp,
