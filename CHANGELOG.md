@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.2 (2026-12-16)
+
+### Plugin
+
+- A settings folder that lists short for a moment no longer sends deletes for the files it missed.
+- Many files deleted on a device at once are no longer deleted on your other devices until you confirm it.
+- A plugin's files that go missing on a device are put back instead of deleted everywhere, unless you uninstalled the plugin.
+- When another device deletes many files at once, this device keeps them until you choose to apply the deletes or keep your copies.
+- Obsidian on desktop no longer slows down or stops saving after hours open, because Tezca stopped rescanning the whole settings folder every 30 seconds.
+
 ## 0.6.1 (2026-12-10)
 
 ### Plugin
